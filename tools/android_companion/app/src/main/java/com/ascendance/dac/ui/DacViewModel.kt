@@ -6,8 +6,6 @@ import android.content.Intent
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.ascendance.dac.data.LocalPresetRepository
-import com.ascendance.dac.dsp.EqualizerApoCodec
-import com.ascendance.dac.dsp.WebHidSnapshotJson
 import com.ascendance.dac.model.DspDefaults
 import com.ascendance.dac.model.DspProConfig
 import com.ascendance.dac.model.DynamicsConfig
@@ -29,8 +27,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -224,86 +220,7 @@ class DacViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun handleIncomingMessage(msg: HidIncomingMessage) {
-        when (msg) {
-            is HidIncomingMessage.MixerMatrixReport -> {
-                _uiState.update { it.copy(mixer = msg.mixer) }
-            }
-            is HidIncomingMessage.ExtendedStateReport -> {
-                _uiState.update { state ->
-                    val updatedNames = state.slotNames.toMutableList()
-                    if (msg.activeSlot in updatedNames.indices) {
-                        updatedNames[msg.activeSlot] = msg.slotName
-                    }
-                    state.copy(
-                        activePresetSlot = msg.activeSlot,
-                        slotNames = updatedNames,
-                        dynamics = msg.dynamics,
-                        harmonics = msg.harmonics,
-                        dspPro = msg.dspPro
-                    )
-                }
-            }
-            is HidIncomingMessage.BandProfileReport -> {
-                _uiState.update { state ->
-                    val newRate = if (msg.sampleRateHz in DspDefaults.SUPPORTED_SAMPLE_RATES) {
-                        msg.sampleRateHz
-                    } else {
-                        state.sampleRateHz
-                    }
-                    val updatedTarget = resizeOrUpdateBand(
-                        existing = if (msg.channel == PeqChannel.RIGHT && !msg.linkedStereo) state.rightBands else state.leftBands,
-                        targetCount = msg.numBands,
-                        bandIdx = msg.bandIdx,
-                        band = msg.band
-                    )
-                    val nextLeft = if (msg.channel == PeqChannel.RIGHT && !msg.linkedStereo) state.leftBands else updatedTarget
-                    val nextRight = if (msg.linkedStereo) nextLeft else if (msg.channel == PeqChannel.RIGHT) updatedTarget else state.rightBands
-                    val nextChannel = when {
-                        msg.linkedStereo -> PeqChannel.LINKED
-                        state.selectedChannel == PeqChannel.LINKED -> PeqChannel.LEFT
-                        else -> state.selectedChannel
-                    }
-                    state.copy(
-                        sampleRateHz = newRate,
-                        linkedStereo = msg.linkedStereo,
-                        abBypass = msg.abBypass,
-                        activePresetSlot = msg.activePresetSlot,
-                        preampDb = msg.preampDb,
-                        leftBands = nextLeft,
-                        rightBands = nextRight,
-                        selectedChannel = nextChannel,
-                        selectedBandIdx = state.selectedBandIdx.coerceIn(0, nextLeft.lastIndex),
-                        mixer = state.mixer.copy(
-                            mode = msg.mixerMode,
-                            balance = msg.mixerBalance,
-                            widthPct = msg.mixerWidthPct,
-                            crossfeedLevel = msg.mixerCrossfeedLevel
-                        ).sanitized()
-                    )
-                }
-            }
-        }
-    }
-
-    private fun resizeOrUpdateBand(
-        existing: List<PeqBand>,
-        targetCount: Int,
-        bandIdx: Int,
-        band: PeqBand
-    ): List<PeqBand> {
-        val base = if (existing.size != targetCount) {
-            DspDefaults.createDefaultBands(targetCount).toMutableList().also { fresh ->
-                for (i in 0 until minOf(existing.size, fresh.size)) {
-                    fresh[i] = existing[i]
-                }
-            }
-        } else {
-            existing.toMutableList()
-        }
-        if (bandIdx in base.indices) {
-            base[bandIdx] = band
-        }
-        return base
+        _uiState.update { state -> HidStateReducer.reduce(state, msg) }
     }
 
     fun selectBand(idx: Int) {
@@ -679,7 +596,7 @@ class DacViewModel(application: Application) : AndroidViewModel(application) {
     fun uploadFirFile(bytes: ByteArray, fileName: String) {
         val state = _uiState.value
         val ch = state.selectedChannel
-        val parsed = parseFirImpulseBytes(bytes, fileName)
+        val parsed = PresetImportExportUseCase.parseFirImpulseBytes(bytes, fileName)
         if (parsed.isEmpty()) {
             _uiState.update { it.copy(statusBanner = "No valid FIR taps found in $fileName.") }
             return
@@ -728,61 +645,6 @@ class DacViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         appendLog("Cleared FIR taps on ${ch.label}.")
-    }
-
-    private fun parseFirImpulseBytes(bytes: ByteArray, fileName: String): FloatArray {
-        val lower = fileName.lowercase(Locale.US)
-        if (lower.endsWith(".wav") && bytes.size >= 44) {
-            val bb = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
-            val riff = String(bytes, 0, 4, Charsets.US_ASCII)
-            val wave = String(bytes, 8, 4, Charsets.US_ASCII)
-            if (riff == "RIFF" && wave == "WAVE") {
-                var pos = 12
-                var audioFmt = 1
-                var channels = 1
-                var bits = 16
-                while (pos + 8 <= bytes.size) {
-                    val id = String(bytes, pos, 4, Charsets.US_ASCII)
-                    val sz = bb.getInt(pos + 4)
-                    val dataOff = pos + 8
-                    if (id == "fmt " && sz >= 16) {
-                        audioFmt = bb.getShort(dataOff).toInt() and 0xFFFF
-                        channels = bb.getShort(dataOff + 2).toInt() and 0xFFFF
-                        bits = bb.getShort(dataOff + 14).toInt() and 0xFFFF
-                    } else if (id == "data" && sz > 0) {
-                        val bps = maxOf(1, bits shr 3)
-                        val frameBytes = bps * maxOf(1, channels)
-                        val avail = minOf(sz, bytes.size - dataOff)
-                        val count = avail / frameBytes
-                        val out = FloatArray(count)
-                        for (f in 0 until count) {
-                            val off = dataOff + f * frameBytes
-                            out[f] = when {
-                                audioFmt == 3 && bits == 32 -> bb.getFloat(off)
-                                bits == 16 -> bb.getShort(off).toFloat() / 32768.0f
-                                bits == 24 -> {
-                                    val b0 = bytes[off].toInt() and 0xFF
-                                    val b1 = bytes[off + 1].toInt() and 0xFF
-                                    val b2 = bytes[off + 2].toInt()
-                                    ((b0 or (b1 shl 8) or (b2 shl 16)).toFloat()) / 8388608.0f
-                                }
-                                bits == 32 -> bb.getInt(off).toFloat() / 2147483648.0f
-                                else -> 0.0f
-                            }
-                        }
-                        return out
-                    }
-                    pos = dataOff + sz + (sz and 1)
-                }
-            }
-        }
-        val text = String(bytes, Charsets.UTF_8)
-        val list = ArrayList<Float>()
-        text.split(Regex("[\\s,;]+")).forEach { token ->
-            val v = token.trim().toFloatOrNull()
-            if (v != null && v.isFinite()) list.add(v)
-        }
-        return list.toFloatArray()
     }
 
     fun saveToHardwareNvs() {
@@ -878,10 +740,13 @@ class DacViewModel(application: Application) : AndroidViewModel(application) {
 
     // Equalizer APO / AutoEQ .txt & JSON Import / Export
     fun importProfileText(rawText: String, fileName: String = "imported") {
-        val trimmed = rawText.trim()
-        if (trimmed.startsWith("{")) {
-            try {
-                val snap = EqualizerApoCodec.importSnapshotJson(trimmed)
+        val state = _uiState.value
+        when (val outcome = PresetImportExportUseCase.parseProfileText(rawText, state.preampDb, state.sampleRateHz)) {
+            is ProfileImportOutcome.Error -> {
+                _uiState.update { it.copy(statusBanner = outcome.message) }
+            }
+            is ProfileImportOutcome.JsonSnapshot -> {
+                val snap = outcome.snapshot
                 _uiState.update {
                     it.copy(
                         linkedStereo = snap.linkedStereo,
@@ -897,105 +762,74 @@ class DacViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 if (_uiState.value.usbInfo.connected) pushCurrentStateToHardware(commitToNvs = false)
                 appendLog("Imported JSON snapshot from $fileName.")
-                return
-            } catch (t: Throwable) {
-                _uiState.update { it.copy(statusBanner = "Invalid JSON profile: ${t.message}") }
-                return
+            }
+            is ProfileImportOutcome.ApoBands -> {
+                applyImportedApoBands(
+                    bands = outcome.bands,
+                    preampDb = outcome.preampDb,
+                    banner = "Imported ${outcome.bands.size} APO bands ($fileName).",
+                    markUnsaved = false
+                )
+                appendLog("Imported ${outcome.bands.size} Equalizer APO filters (preamp ${outcome.preampDb} dB).")
             }
         }
-
-        val parsed = EqualizerApoCodec.parseEqualizerApoText(rawText, _uiState.value.preampDb)
-        if (parsed.bands.isEmpty()) {
-            _uiState.update { it.copy(statusBanner = "No Equalizer APO Filter lines found.") }
-            return
-        }
-        val effectivePreamp = if (parsed.hasExplicitPreamp) {
-            parsed.preampDb
-        } else {
-            EqualizerApoCodec.computeRecommendedPreampDb(parsed.bands, _uiState.value.sampleRateHz)
-        }
-        val ch = _uiState.value.selectedChannel
-        _uiState.update {
-            val nextLeft = if (ch == PeqChannel.RIGHT && !it.linkedStereo) it.leftBands else parsed.bands
-            val nextRight = if (it.linkedStereo || ch == PeqChannel.RIGHT) parsed.bands else it.rightBands
-            it.copy(
-                preampDb = effectivePreamp,
-                leftBands = nextLeft,
-                rightBands = nextRight,
-                selectedBandIdx = 0,
-                pendingOfflineDraft = !it.usbInfo.connected || it.pendingOfflineDraft,
-                statusBanner = "Imported ${parsed.bands.size} APO bands ($fileName)."
-            )
-        }
-        if (_uiState.value.usbInfo.connected) {
-            transport.sendPacket(PeqPacketCodec.buildSetBandCount(parsed.bands.size, ch))
-            parsed.bands.forEachIndexed { idx, b ->
-                transport.sendPacket(PeqPacketCodec.buildSetBandLive(idx, ch, b))
-            }
-            transport.sendPacket(PeqPacketCodec.buildSetPreampLive(effectivePreamp))
-        }
-        appendLog("Imported ${parsed.bands.size} Equalizer APO filters (preamp $effectivePreamp dB).")
     }
 
     fun importAutoEqQuick(rawText: String, slotName: String?, applyAutoPreamp: Boolean) {
-        val parsed = EqualizerApoCodec.parseEqualizerApoText(rawText, 0.0f)
-        if (parsed.bands.isEmpty()) {
-            _uiState.update { it.copy(statusBanner = "No Equalizer APO Filter lines found.") }
-            return
+        when (val outcome = PresetImportExportUseCase.parseAutoEqQuick(rawText, _uiState.value.sampleRateHz, applyAutoPreamp)) {
+            is ProfileImportOutcome.Error -> {
+                _uiState.update { it.copy(statusBanner = outcome.message) }
+            }
+            is ProfileImportOutcome.ApoBands -> {
+                applyImportedApoBands(
+                    bands = outcome.bands,
+                    preampDb = outcome.preampDb,
+                    banner = "AutoEQ Quick-Import: ${outcome.bands.size} bands (Preamp ${String.format(Locale.US, "%.1f", outcome.preampDb)} dB).",
+                    markUnsaved = true
+                )
+                val trimmedSlot = slotName?.trim().orEmpty()
+                if (trimmedSlot.isNotEmpty()) {
+                    renameActiveSlot(trimmedSlot)
+                }
+                val slotSuffix = if (trimmedSlot.isNotEmpty()) ", slot '$trimmedSlot'" else ""
+                appendLog("AutoEQ Quick-Import: ${outcome.bands.size} bands (preamp ${outcome.preampDb} dB$slotSuffix).")
+            }
+            is ProfileImportOutcome.JsonSnapshot -> Unit
         }
-        val calcPreamp = EqualizerApoCodec.computeRecommendedPreampDb(parsed.bands, _uiState.value.sampleRateHz)
-        val effectivePreamp = if (applyAutoPreamp) {
-            kotlin.math.min(calcPreamp, if (parsed.hasExplicitPreamp) parsed.preampDb else 0.0f)
-        } else {
-            parsed.preampDb
-        }
+    }
+
+    private fun applyImportedApoBands(
+        bands: List<PeqBand>,
+        preampDb: Float,
+        banner: String,
+        markUnsaved: Boolean
+    ) {
         val ch = _uiState.value.selectedChannel
         _uiState.update {
-            val nextLeft = if (ch == PeqChannel.RIGHT && !it.linkedStereo) it.leftBands else parsed.bands
-            val nextRight = if (it.linkedStereo || ch == PeqChannel.RIGHT) parsed.bands else it.rightBands
+            val nextLeft = if (ch == PeqChannel.RIGHT && !it.linkedStereo) it.leftBands else bands
+            val nextRight = if (it.linkedStereo || ch == PeqChannel.RIGHT) bands else it.rightBands
             it.copy(
-                preampDb = effectivePreamp,
+                preampDb = preampDb,
                 leftBands = nextLeft,
                 rightBands = nextRight,
                 selectedBandIdx = 0,
-                hasUnsavedChanges = true,
+                hasUnsavedChanges = markUnsaved || it.hasUnsavedChanges,
                 pendingOfflineDraft = !it.usbInfo.connected || it.pendingOfflineDraft,
-                statusBanner = "AutoEQ Quick-Import: ${parsed.bands.size} bands (Preamp ${String.format(java.util.Locale.US, "%.1f", effectivePreamp)} dB)."
+                statusBanner = banner
             )
         }
         if (_uiState.value.usbInfo.connected) {
-            transport.sendPacket(PeqPacketCodec.buildSetBandCount(parsed.bands.size, ch))
-            parsed.bands.forEachIndexed { idx, b ->
+            transport.sendPacket(PeqPacketCodec.buildSetBandCount(bands.size, ch))
+            bands.forEachIndexed { idx, b ->
                 transport.sendPacket(PeqPacketCodec.buildSetBandLive(idx, ch, b))
             }
-            transport.sendPacket(PeqPacketCodec.buildSetPreampLive(effectivePreamp))
+            transport.sendPacket(PeqPacketCodec.buildSetPreampLive(preampDb))
         }
-        val trimmedSlot = slotName?.trim().orEmpty()
-        if (trimmedSlot.isNotEmpty()) {
-            renameActiveSlot(trimmedSlot)
-        }
-        val slotSuffix = if (trimmedSlot.isNotEmpty()) ", slot '$trimmedSlot'" else ""
-        appendLog("AutoEQ Quick-Import: ${parsed.bands.size} bands (preamp $effectivePreamp dB$slotSuffix).")
     }
 
-    fun exportCurrentApoText(): String {
-        val state = _uiState.value
-        return EqualizerApoCodec.exportEqualizerApoText(state.preampDb, state.activeBands)
-    }
+    fun exportCurrentApoText(): String = PresetImportExportUseCase.exportApoText(_uiState.value)
 
-    fun exportCurrentJsonSnapshot(): String {
-        val state = _uiState.value
-        return EqualizerApoCodec.exportSnapshotJson(
-            WebHidSnapshotJson(
-                version = 2,
-                linkedStereo = state.linkedStereo,
-                preampDb = state.preampDb,
-                leftBands = state.leftBands,
-                rightBands = state.rightBands,
-                mixer = state.mixer
-            )
-        )
-    }
+    fun exportCurrentJsonSnapshot(): String = PresetImportExportUseCase.exportJsonSnapshot(_uiState.value)
 
     private fun appendLog(line: String) {
         val stamped = "[${timeFmt.format(Date())}] $line"

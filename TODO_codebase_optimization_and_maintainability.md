@@ -94,11 +94,9 @@ main/
 - [x] Extracted custom hook `src/hooks/useAscendanceDevice.js` from [`App.jsx`](tools/webhid_tuner/src/App.jsx) (708 L $\rightarrow$ 108 L presentation shell), separating WebHID connection/report-dispatch/file-I/O from React layout.
 - [x] Verified `npm test` (11/11), `npm run build`, and `node --check` on `dist/index.html`.
 
-### A1. Android Companion (`tools/android_companion/`)
-- Split [`DacViewModel.kt`](tools/android_companion/app/src/main/java/com/ascendance/dac/ui/DacViewModel.kt) (946 lines) by extracting:
-  - `HidSyncController.kt` (packet throttling, outbound queue, incoming `HidIncomingMessage` state reducer).
-  - `PresetImportExportUseCase.kt` (Equalizer APO & FIR file import/export).
-- Split [`ToneTab.kt`](tools/android_companion/app/src/main/java/com/ascendance/dac/ui/screens/ToneTab.kt) (610 lines) into focused composables (`HarmonicsCard.kt`, `DynamicsCard.kt`, `MatrixCrossfeedCard.kt`, `FirCard.kt`) matching the WebHID component layout.
+### A1. Android Companion (`tools/android_companion/`) *(Done)*
+- [x] Decomposed [`DacViewModel.kt`](tools/android_companion/app/src/main/java/com/ascendance/dac/ui/DacViewModel.kt) by extracting [`HidStateReducer.kt`](tools/android_companion/app/src/main/java/com/ascendance/dac/ui/HidStateReducer.kt) (stateless `HidIncomingMessage` state reducer) and [`PresetImportExportUseCase.kt`](tools/android_companion/app/src/main/java/com/ascendance/dac/ui/PresetImportExportUseCase.kt) (FIR WAV/TXT & Equalizer APO/AutoEQ/JSON import/export).
+- [x] Split [`ToneTab.kt`](tools/android_companion/app/src/main/java/com/ascendance/dac/ui/screens/ToneTab.kt) into focused composables under `ui/screens/tone/` (`ToneHarmonicsCard.kt`, `ToneDynamicsCard.kt`, `ToneMatrixCrossfeedCard.kt`, `ToneFirCard.kt`).
 
 ---
 
