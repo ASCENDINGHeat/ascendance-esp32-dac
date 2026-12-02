@@ -436,7 +436,7 @@ class PeqPacketCodecTest {
         assertEquals(64, extRaw.size)
         val extMsg = PeqPacketCodec.parseReport(extRaw) as? HidIncomingMessage.ExtendedStateReport
         assertNotNull(extMsg)
-        assertEquals(1, extMsg!!.slotIdx)
+        assertEquals(1, extMsg!!.activeSlot)
         assertEquals("Studio", extMsg.slotName)
         assertEquals(4, extMsg.dynamics.oledView)
         assertEquals(-4.2f, extMsg.dynamics.autoPreampDb, 0.01f)
