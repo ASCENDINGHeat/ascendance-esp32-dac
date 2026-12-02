@@ -372,4 +372,75 @@ class PeqPacketCodecTest {
         assertEquals(72, msg.dspPro.dynamicBassAmountPct)
         assertTrue(msg.dspPro.autoPreampEnabled)
     }
+
+    @Test
+    fun matchesSharedProtocolGoldenVectors() {
+        val candidates = listOf(
+            java.io.File("../../../docs/protocol/hid_vectors.json"),
+            java.io.File("../../docs/protocol/hid_vectors.json"),
+            java.io.File("docs/protocol/hid_vectors.json")
+        )
+        val file = candidates.firstOrNull { it.exists() }
+            ?: error("Could not locate docs/protocol/hid_vectors.json from ${java.io.File(".").absolutePath}")
+        val text = file.readText()
+        fun extractHex(key: String, field: String): ByteArray {
+            val blockRegex = Regex(""""$key"\s*:\s*\{[^}]*"$field"\s*:\s*"([^"]+)"""")
+            val match = blockRegex.find(text) ?: error("Missing $key.$field in hid_vectors.json")
+            val clean = match.groupValues[1].replace(Regex("\\s+"), "")
+            return ByteArray(clean.length / 2) { i ->
+                clean.substring(i * 2, i * 2 + 2).toInt(16).toByte()
+            }
+        }
+
+        val harmExp = extractHex("setHarmonicsTape", "prefixHex")
+        val harmPkt = PeqPacketCodec.buildSetHarmonics(
+            HarmonicsConfig(
+                bassEnabled = true,
+                bassAmountPct = 60,
+                bassFreqHz = 90,
+                exciterEnabled = true,
+                exciterMode = ExciterMode.TAPE.code,
+                exciterAmountPct = 35,
+                exciterFreqHz = 4500
+            )
+        )
+        assertArrayEquals(harmExp, harmPkt.copyOfRange(0, harmExp.size))
+
+        val dynExp = extractHex("setDynamicsAutoPreamp", "prefixHex")
+        val dynPkt = PeqPacketCodec.buildSetDynamics(
+            DynamicsConfig(
+                oledView = 3,
+                loudnessMode = 2,
+                limiterEnabled = true,
+                firEnabled = true,
+                autoPreampEnabled = true
+            )
+        )
+        assertArrayEquals(dynExp, dynPkt.copyOfRange(0, dynExp.size))
+
+        val proExp = extractHex("setDspProFull", "prefixHex")
+        val proPkt = PeqPacketCodec.buildSetDspPro(
+            DspProConfig(
+                tpdfDitherEnabled = true,
+                subsonicFilterEnabled = true,
+                volTaperLogEnabled = true,
+                dynamicBassEnabled = true,
+                dynamicBassAmountPct = 65,
+                autoPreampEnabled = true
+            ),
+            oledViewOverride = 4
+        )
+        assertArrayEquals(proExp, proPkt.copyOfRange(0, proExp.size))
+
+        val extRaw = extractHex("extStateV050", "fullHex")
+        assertEquals(64, extRaw.size)
+        val extMsg = PeqPacketCodec.parseReport(extRaw) as? HidIncomingMessage.ExtendedStateReport
+        assertNotNull(extMsg)
+        assertEquals(1, extMsg!!.slotIdx)
+        assertEquals("Studio", extMsg.slotName)
+        assertEquals(4, extMsg.dynamics.oledView)
+        assertEquals(-4.2f, extMsg.dynamics.autoPreampDb, 0.01f)
+        assertEquals(72, extMsg.dspPro.dynamicBassAmountPct)
+        assertEquals(4500, extMsg.harmonics.exciterFreqHz)
+    }
 }

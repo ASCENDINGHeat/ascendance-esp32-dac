@@ -299,4 +299,64 @@ describe('WebHID Tuner DSP, Protocol & Parsers', () => {
     expect(computeRecommendedPreampDb(parsed.bands, 48000)).toBeLessThanOrEqual(-5.4);
     expect(computeRecommendedPreampDb(parsed.bands, 48000)).toBeGreaterThanOrEqual(-6.0);
   });
+
+  it('matches shared cross-platform golden vectors in docs/protocol/hid_vectors.json', async () => {
+    const fs = await import('node:fs');
+    const path = await import('node:path');
+    const vectorsPath = path.resolve(process.cwd(), '../../docs/protocol/hid_vectors.json');
+    const spec = JSON.parse(fs.readFileSync(vectorsPath, 'utf8'));
+    const hexToBytes = (hex) => {
+      const clean = hex.replace(/\s+/g, '');
+      const out = new Uint8Array(clean.length / 2);
+      for (let i = 0; i < out.length; i++) out[i] = parseInt(clean.slice(i * 2, i * 2 + 2), 16);
+      return out;
+    };
+
+    const harm = encodeSetHarmonics({
+      bassEnabled: true,
+      bassAmount: 60,
+      bassFreq: 90,
+      exciterEnabled: true,
+      exciterMode: 1,
+      exciterAmount: 35,
+      exciterFreq: 4500,
+    });
+    const harmExp = hexToBytes(spec.vectors.setHarmonicsTape.prefixHex);
+    expect(Array.from(harm.slice(0, harmExp.length))).toEqual(Array.from(harmExp));
+
+    const dyn = encodeDynamicsConfig({
+      oledView: 3,
+      loudnessMode: 2,
+      limiterEnabled: true,
+      firEnabled: true,
+      autoPreampEnabled: true,
+    });
+    const dynExp = hexToBytes(spec.vectors.setDynamicsAutoPreamp.prefixHex);
+    expect(Array.from(dyn.slice(0, dynExp.length))).toEqual(Array.from(dynExp));
+
+    const pro = encodeSetDspPro(
+      {
+        tpdfDitherEnabled: true,
+        subsonicFilterEnabled: true,
+        volTaperLogEnabled: true,
+        dynamicBassEnabled: true,
+        dynamicBassAmount: 65,
+        autoPreampEnabled: true,
+      },
+      4
+    );
+    const proExp = hexToBytes(spec.vectors.setDspProFull.prefixHex);
+    expect(Array.from(pro.slice(0, proExp.length))).toEqual(Array.from(proExp));
+
+    const extBytes = hexToBytes(spec.vectors.extStateV050.fullHex);
+    expect(extBytes.length).toBe(64);
+    const ext = decodeInputReport(new DataView(extBytes.buffer));
+    expect(ext.kind).toBe('extState');
+    expect(ext.slotIdx).toBe(1);
+    expect(ext.slotName).toBe('Studio');
+    expect(ext.dynamics.oledView).toBe(4);
+    expect(ext.dynamics.autoPreampDb).toBeCloseTo(-4.2, 2);
+    expect(ext.dspPro.dynamicBassAmount).toBe(72);
+    expect(ext.harmonics.exciterFreq).toBe(4500);
+  });
 });

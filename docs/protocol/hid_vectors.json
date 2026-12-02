@@ -1,0 +1,26 @@
+{
+  "schemaVersion": 1,
+  "description": "Canonical 64-byte USB HID (magic 0x4551 LE) golden test vectors shared by ESP32-S3 firmware, React WebHID Tuner (Vitest), and Android Companion (JUnit).",
+  "vectors": {
+    "setHarmonicsTape": {
+      "cmd": "0x0E",
+      "description": "Bass On (60%, 90 Hz) + Exciter On (Tape=1, 35%, 4500 Hz)",
+      "prefixHex": "51450E073C235A0000009411"
+    },
+    "setDynamicsAutoPreamp": {
+      "cmd": "0x0B",
+      "description": "View=3 (Split), Loudness=2 (ISO Full), Flags=0x07 (Limiter|FIR|AutoPreamp)",
+      "prefixHex": "51450B030207"
+    },
+    "setDspProFull": {
+      "cmd": "0x0F",
+      "description": "All 5 DSP Pro flags (0x1F), Dynamic Bass 65% (0x41), OLED View=4 (32-Band FFT Spectrum)",
+      "prefixHex": "51450F1F4104"
+    },
+    "extStateV050": {
+      "cmd": "0xFD",
+      "description": "0xFD telemetry: Slot 1, View=3 (overridden to 4 by byte 43), AutoPreamp=-4.2 dB (byte 39=42), DSP Pro v1 (bytes 40..43 = 01 1D 48 04)",
+      "fullHex": "51450B FD 01 41 0000 0000 0000 53747564696F00000000000000000000 0000 0001 07 3C 23 5A00 9411 2A 01 1D 48 04 0000000000000000000000000000000000000000"
+    }
+  }
+}

@@ -83,9 +83,8 @@ main/
 - **Current pressure:** `0xFD` `reserved[27]` (`byte 39`) is now occupied by `auto_att_x10`, leaving bytes `40..63` (`reserved[28..51]`) free in `0xFD`, while `0x0B` (`CMD_SET_DYNAMICS`) is getting crowded with bitflags.
 - **Recommendation:** Before adding Log Taper, Subsonic HPF, Dynamic Bass, and 5th OLED Spectrum View, define a clean, versioned `0x0F` (`CMD_SET_DSP_PRO`) packet + `0xFD` bytes `40..47` layout **once**, instead of squeezing bits into `0x0B` one feature at a time.
 
-### C2. Shared Protocol Golden-Vector Spec (`docs/protocol/hid_vectors.json` or Shared Test Vectors)
-- Right now, [`webhid_peq.c`](main/webhid_peq.c), [`protocol.js`](tools/webhid_tuner/src/hid/protocol.js), and [`PeqPacketCodec.kt`](tools/android_companion/app/src/main/java/com/ascendance/dac/usb/PeqPacketCodec.kt) are maintained by hand in 3 languages.
-- Keeping a compact shared JSON table of golden 64-byte packets (used by both Vitest and JUnit `PeqPacketCodecTest.kt`) guarantees WebHID and Android can never silently drift on byte offsets or endianness.
+### C2. Shared Protocol Golden-Vector Spec (`docs/protocol/hid_vectors.json`) *(Done)*
+- [x] Created [`docs/protocol/hid_vectors.json`](docs/protocol/hid_vectors.json) with canonical 64-byte hex vectors (`0x0E`, `0x0B`, `0x0F`, `0xFD`) consumed directly by both WebHID Vitest ([`webhidTuner.test.js`](tools/webhid_tuner/tests/webhidTuner.test.js)) and Android JUnit ([`PeqPacketCodecTest.kt`](tools/android_companion/app/src/test/java/com/ascendance/dac/PeqPacketCodecTest.kt)).
 
 ---
 
