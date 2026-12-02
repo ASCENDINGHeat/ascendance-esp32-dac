@@ -1,8 +1,16 @@
 #include "dsp_internal.h"
 #include "audio_i2s.h"
+#include "freertos/semphr.h"
 #include <stdatomic.h>
 
 portMUX_TYPE s_peq_lock = portMUX_INITIALIZER_UNLOCKED;
+
+/* Core 0 staging scratch buffers in static BSS (avoids >3 KB stack frames on usbd / ctrl_disp) */
+static SemaphoreHandle_t s_stage_mutex = NULL;
+static biquad_state_t    s_stage_bq_l[PEQ_MAX_BANDS];
+static biquad_state_t    s_stage_bq_r[PEQ_MAX_BANDS];
+static biquad_state_t    s_stage_loud[2];
+static harm_rt_t         s_stage_harm;
 
 peq_slot_t s_slots[PEQ_USER_SLOT_COUNT];
 bool s_ab_bypass = false;
@@ -237,6 +245,9 @@ static inline int32_t clamp_s24_to_s32_dither(float val, bool apply_dither)
 
 void stage_pending_from_active_ex(bool reset_states, bool stage_mixer, bool stage_fir, bool stage_harm)
 {
+    if (s_stage_mutex) {
+        xSemaphoreTake(s_stage_mutex, portMAX_DELAY);
+    }
     for (;;) {
         taskENTER_CRITICAL(&s_peq_lock);
         uint32_t gen = s_state_gen;
@@ -257,9 +268,6 @@ void stage_pending_from_active_ex(bool reset_states, bool stage_mixer, bool stag
         float step = (sr > 0) ? (1.0f / (0.015f * (float)sr)) : 1.0f;
         if (!isfinite(step) || step <= 0.0f) step = 1.0f;
 
-        biquad_state_t local_bq_l[PEQ_MAX_BANDS];
-        biquad_state_t local_bq_r[PEQ_MAX_BANDS];
-        biquad_state_t local_loud[2];
         float local_preamp_l = 1.0f;
         float local_preamp_r = 1.0f;
         int local_nb_l = PEQ_DEFAULT_NUM_BANDS;
@@ -268,17 +276,17 @@ void stage_pending_from_active_ex(bool reset_states, bool stage_mixer, bool stag
         bool local_flat_r = true;
         bool local_loud_en = false;
 
-        apply_profile_to_biquads(&prof_l, (float)sr, ab_bypass, local_bq_l,
+        apply_profile_to_biquads(&prof_l, (float)sr, ab_bypass, s_stage_bq_l,
                                  &local_preamp_l, &local_nb_l, &local_flat_l);
-        apply_profile_to_biquads(&prof_r, (float)sr, ab_bypass, local_bq_r,
+        apply_profile_to_biquads(&prof_r, (float)sr, ab_bypass, s_stage_bq_r,
                                  &local_preamp_r, &local_nb_r, &local_flat_r);
         compute_loudness_biquads(loud_mode, vol_pct, (float)sr, ab_bypass,
-                                 local_loud, &local_loud_en);
+                                 s_stage_loud, &local_loud_en);
 
         float computed_auto_db = 0.0f;
         if (auto_preamp_en) {
-            computed_auto_db = compute_auto_preamp_db(local_bq_l, local_nb_l, local_bq_r, local_nb_r,
-                                                      local_loud, local_loud_en, &harm_snap, ab_bypass, (float)sr);
+            computed_auto_db = compute_auto_preamp_db(s_stage_bq_l, local_nb_l, s_stage_bq_r, local_nb_r,
+                                                      s_stage_loud, local_loud_en, &harm_snap, ab_bypass, (float)sr);
             float auto_lin = powf(10.0f, computed_auto_db / 20.0f);
             if (isfinite(auto_lin) && auto_lin < local_preamp_l) {
                 local_preamp_l = auto_lin;
@@ -293,18 +301,17 @@ void stage_pending_from_active_ex(bool reset_states, bool stage_mixer, bool stag
             compute_mixer_rt(&mixer_snap, (float)sr, &local_mixer);
         }
 
-        harm_rt_t local_harm;
         if (stage_harm) {
-            compute_harm_rt(&harm_snap, sr, ab_bypass, &local_harm);
+            compute_harm_rt(&harm_snap, sr, ab_bypass, &s_stage_harm);
         }
 
         taskENTER_CRITICAL(&s_peq_lock);
         if (s_state_gen == gen) {
             s_auto_preamp_db = computed_auto_db;
             s_pending_crossfade_step = step;
-            memcpy(s_pending_biquads_l, local_bq_l, sizeof(s_pending_biquads_l));
-            memcpy(s_pending_biquads_r, local_bq_r, sizeof(s_pending_biquads_r));
-            memcpy(s_pending_loudness_bq, local_loud, sizeof(s_pending_loudness_bq));
+            memcpy(s_pending_biquads_l, s_stage_bq_l, sizeof(s_pending_biquads_l));
+            memcpy(s_pending_biquads_r, s_stage_bq_r, sizeof(s_pending_biquads_r));
+            memcpy(s_pending_loudness_bq, s_stage_loud, sizeof(s_pending_loudness_bq));
             s_pending_num_bands_l = local_nb_l;
             s_pending_num_bands_r = local_nb_r;
             s_pending_preamp_linear = local_preamp_l;
@@ -321,12 +328,15 @@ void stage_pending_from_active_ex(bool reset_states, bool stage_mixer, bool stag
                 s_pending_fir_update = true;
             }
             if (stage_harm) {
-                s_harm_pending = local_harm;
+                s_harm_pending = s_stage_harm;
                 s_harm_pending_crossfade_step = step;
                 s_harm_pending_reset_states = (s_harm_pending_update && s_harm_pending_reset_states) || reset_states;
                 s_harm_pending_update = true;
             }
             taskEXIT_CRITICAL(&s_peq_lock);
+            if (s_stage_mutex) {
+                xSemaphoreGive(s_stage_mutex);
+            }
             return;
         }
         taskEXIT_CRITICAL(&s_peq_lock);
@@ -340,6 +350,9 @@ void stage_pending_from_active(bool reset_states, bool stage_mixer, bool stage_f
 
 void stage_pending_harmonics(bool reset_states)
 {
+    if (s_stage_mutex) {
+        xSemaphoreTake(s_stage_mutex, portMAX_DELAY);
+    }
     for (;;) {
         taskENTER_CRITICAL(&s_peq_lock);
         uint32_t gen = s_state_gen;
@@ -351,16 +364,18 @@ void stage_pending_harmonics(bool reset_states)
         float step = (sr > 0) ? (1.0f / (0.015f * (float)sr)) : 1.0f;
         if (!isfinite(step) || step <= 0.0f) step = 1.0f;
 
-        harm_rt_t local_harm;
-        compute_harm_rt(&harm_snap, sr, ab_bypass, &local_harm);
+        compute_harm_rt(&harm_snap, sr, ab_bypass, &s_stage_harm);
 
         taskENTER_CRITICAL(&s_peq_lock);
         if (s_state_gen == gen) {
-            s_harm_pending = local_harm;
+            s_harm_pending = s_stage_harm;
             s_harm_pending_crossfade_step = step;
             s_harm_pending_reset_states = (s_harm_pending_update && s_harm_pending_reset_states) || reset_states;
             s_harm_pending_update = true;
             taskEXIT_CRITICAL(&s_peq_lock);
+            if (s_stage_mutex) {
+                xSemaphoreGive(s_stage_mutex);
+            }
             return;
         }
         taskEXIT_CRITICAL(&s_peq_lock);
@@ -409,6 +424,9 @@ static void configure_limiter_rt_for_sr(int sample_rate)
 esp_err_t peq_dsp_init(int sample_rate)
 {
     if (sample_rate <= 0) sample_rate = 48000;
+    if (!s_stage_mutex) {
+        s_stage_mutex = xSemaphoreCreateMutex();
+    }
 
     setup_default_slots();
     setup_default_dsp_pro(&s_dsp_pro_cfg);
@@ -421,9 +439,9 @@ esp_err_t peq_dsp_init(int sample_rate)
     init_harmonics_luts_once();
 
     float crossfade_step = 1.0f / (0.015f * (float)sample_rate);
-    biquad_state_t init_bq_l[PEQ_MAX_BANDS];
-    biquad_state_t init_bq_r[PEQ_MAX_BANDS];
-    biquad_state_t init_loud[2];
+    static biquad_state_t init_bq_l[PEQ_MAX_BANDS];
+    static biquad_state_t init_bq_r[PEQ_MAX_BANDS];
+    static biquad_state_t init_loud[2];
     float init_preamp_l = 1.0f, init_preamp_r = 1.0f;
     int init_nb_l = PEQ_DEFAULT_NUM_BANDS, init_nb_r = PEQ_DEFAULT_NUM_BANDS;
     bool init_flat_l = true, init_flat_r = true, init_loud_en = false;

@@ -390,8 +390,9 @@ void peq_dsp_eval_curve_db(float *out_db, int num_points, float min_hz, float ma
     taskEXIT_CRITICAL(&s_peq_lock);
 
     if (sr <= 0) sr = 48000;
-    biquad_state_t bq[PEQ_MAX_BANDS];
-    biquad_state_t loud_bq[2];
+    /* Static BSS scratch (called exclusively on Core 0 oled_ui_task; avoids 1.4 KB stack frame) */
+    static biquad_state_t bq[PEQ_MAX_BANDS];
+    static biquad_state_t loud_bq[2];
     float preamp_lin = 1.0f;
     int nb = PEQ_DEFAULT_NUM_BANDS;
     bool flat = true;

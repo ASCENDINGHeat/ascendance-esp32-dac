@@ -762,7 +762,7 @@ esp_err_t oled_display_init(void)
     s_current_eq_state.band.enabled = true;
     s_current_eq_state.saved_notification = false;
 
-    xTaskCreatePinnedToCore(oled_ui_task, "oled_ui_task", 4096, NULL, 2, NULL, 0);
+    xTaskCreatePinnedToCore(oled_ui_task, "oled_ui_task", 6144, NULL, 2, NULL, 0);
     return ESP_OK;
 }
 
