@@ -93,9 +93,9 @@ main/
 
 ## 5. WebHID & Android Maintainability
 
-### W1. WebHID Tuner (`tools/webhid_tuner/src/`)
-- Extract a custom hook `src/hooks/useAscendanceDevice.js` from [`App.jsx`](tools/webhid_tuner/src/App.jsx) (656 lines) to separate WebHID connection/throttling/report-dispatch from React presentation.
-- Keep `npm test` + `npm run build` fast and single-file output intact.
+### W1. WebHID Tuner (`tools/webhid_tuner/src/`) *(Done)*
+- [x] Extracted custom hook `src/hooks/useAscendanceDevice.js` from [`App.jsx`](tools/webhid_tuner/src/App.jsx) (708 L $\rightarrow$ 108 L presentation shell), separating WebHID connection/report-dispatch/file-I/O from React layout.
+- [x] Verified `npm test` (11/11), `npm run build`, and `node --check` on `dist/index.html`.
 
 ### A1. Android Companion (`tools/android_companion/`)
 - Split [`DacViewModel.kt`](tools/android_companion/app/src/main/java/com/ascendance/dac/ui/DacViewModel.kt) (946 lines) by extracting:
