@@ -22,9 +22,9 @@ Invariants preserved: `44.1 / 48 kHz` 24-bit Async UAC 1.0 (`860 B <= 1,024 B` D
 
 ## Phase 2 — Filter Precision & Tonal Neutrality *(Low–Medium CPU)*
 
-- [ ] **4. Double-Precision Sub-Bass Biquads + ESP-DSP SIMD (`main/peq_dsp.c`)**
+- [x] **4. Double-Precision Sub-Bass Biquads + ESP-DSP SIMD (`main/dsp/dsp_core.c`, `main/dsp/dsp_biquad.c`)**
   - [x] Upgraded RBJ `calculate_biquad()` coefficient synthesis to `double` precision (zero Core 1 CPU overhead, eliminates low-frequency coefficient quantization).
-  - [ ] Optionally use `double` state accumulators for `f0 < 120 Hz` bands and evaluate `espressif/esp-dsp` PIE-accelerated `dsps_biquad_f32` for mid/high bands.
+  - [x] Added IEEE-754 `double` DF2T state accumulators for sub-bass bands (`f0 < 120 Hz`) and band-major `espressif/esp-dsp` PIE SIMD (`dsps_biquad_f32`) for `f0 >= 120 Hz` bands across steady-state and 15 ms crossfade paths.
 - [x] **5. Tonal-Neutral BS2B Headphone Crossfeed (`main/dsp/peq_mixer_fir.c`)**
   - [x] Added coherent low-frequency crossfeed makeup headroom normalization (`1 / (1 + 0.5 * cf_gain)`) in `compute_mixer_rt()` so toggling Crossfeed stays loudness-neutral without boosting bass into the limiter.
   - [x] Expanded to 4-level BS2B presets (`Off`, `Chu Moy 700 Hz / 4.5 dB`, `Jan Meier 700 Hz / 6.0 dB`, `J. Meier 650 Hz / 9.5 dB`) with full OLED + WebHID + Android parity.

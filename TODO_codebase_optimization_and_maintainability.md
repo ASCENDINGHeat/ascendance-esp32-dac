@@ -28,10 +28,8 @@
 - **Optimization:** Extract a single `static inline void process_dsp_chunk_f32(const float *ch_l, const float *ch_r, int32_t *dst_s32, size_t chunk, float volume_factor, ...)` shared by both `s24` and `s16` entry points.
 - **Extra CPU win:** Add a **flat-bypass fast path** for `s_mixer_rt` (skip `m_ll/m_rl/m_lr/m_rr` multiplies when identity & crossfeed off) and a **limiter-off fast path** (skip lookahead ring-buffer copies when limiter is disabled).
 
-### P2. Block-Oriented Biquad Evaluation + ESP-DSP SIMD (`main/peq_dsp.c`)
-- **Current issue:** Biquad PEQ bands run sample-by-sample in scalar C (`for each sample { for each band }`). At 10 bands + 2 loudness shelves (24 biquads/stereo frame), cache locality on coefficients is suboptimal compared to band-major block processing.
-- **Optimization:** Process `s_fir_in_l[chunk]` / `s_fir_in_r[chunk]` in **band-major order** (`for each band { dsps_biquad_f32(...) }`) using ESP32-S3 PIE SIMD (already linked via `espressif__esp-dsp`!). Keep `double`-state scalar path only for low-frequency bands (`f0 < 120 Hz`) if needed.
-- **Impact:** Frees substantial Core 1 headroom for upcoming `v0.5.0` features (Dynamic Bass, 18 Hz Subsonic HPF, FFT snapshot).
+### P2. Block-Oriented Biquad Evaluation + ESP-DSP SIMD (`main/dsp/dsp_core.c`) *(Done)*
+- [x] Converted Core 1 `s24_to_s32` / `s16_to_s32` PEQ & Equal Loudness evaluation to band-major `process_peq_loudness_block()` using `espressif/esp-dsp` PIE SIMD `dsps_biquad_f32` for `f0 >= 120 Hz` and 64-bit `double` DF2T state accumulators for sub-bass (`f0 < 120 Hz`).
 
 ### P3. Eliminate `fabsf()` / Branching Overhead in Inner Loops (`main/peq_dsp.c`)
 - **Current issue:** Denormal flush (`if (fabsf(w) < 1e-15f) w = 0.0f;`) runs on every biquad state every sample.

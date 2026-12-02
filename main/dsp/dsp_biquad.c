@@ -130,11 +130,17 @@ void calculate_biquad(const peq_band_param_t *band, float sample_rate, biquad_st
         return;
     }
 
-    float nb0 = (float)(b0 / a0);
-    float nb1 = (float)(b1 / a0);
-    float nb2 = (float)(b2 / a0);
-    float na1 = (float)(a1 / a0);
-    float na2 = (float)(a2 / a0);
+    double db0 = b0 / a0;
+    double db1 = b1 / a0;
+    double db2 = b2 / a0;
+    double da1 = a1 / a0;
+    double da2 = a2 / a0;
+
+    float nb0 = (float)db0;
+    float nb1 = (float)db1;
+    float nb2 = (float)db2;
+    float na1 = (float)da1;
+    float na2 = (float)da2;
 
     if (!isfinite(nb0) || !isfinite(nb1) || !isfinite(nb2) || !isfinite(na1) || !isfinite(na2)) {
         set_passthrough_coeffs(out_bq);
@@ -146,6 +152,12 @@ void calculate_biquad(const peq_band_param_t *band, float sample_rate, biquad_st
     out_bq->b2 = nb2;
     out_bq->a1 = na1;
     out_bq->a2 = na2;
+    out_bq->db0 = db0;
+    out_bq->db1 = db1;
+    out_bq->db2 = db2;
+    out_bq->da1 = da1;
+    out_bq->da2 = da2;
+    out_bq->use_double = (band->enabled && band->type != PEQ_FILTER_BYPASS && band->freq_hz < 120.0f);
 }
 
 bool biquad_is_passthrough(const biquad_state_t *bq)

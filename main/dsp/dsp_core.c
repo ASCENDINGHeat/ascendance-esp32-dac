@@ -125,6 +125,8 @@ static __attribute__((aligned(16))) float s_fir_in_l[FIR_BLOCK_MAX];
 static __attribute__((aligned(16))) float s_fir_in_r[FIR_BLOCK_MAX];
 static __attribute__((aligned(16))) float s_fir_out_l[FIR_BLOCK_MAX];
 static __attribute__((aligned(16))) float s_fir_out_r[FIR_BLOCK_MAX];
+static __attribute__((aligned(16))) float s_xfade_tgt_l[FIR_BLOCK_MAX];
+static __attribute__((aligned(16))) float s_xfade_tgt_r[FIR_BLOCK_MAX];
 fir_f32_t s_fir_rt_l;
 fir_f32_t s_fir_rt_r;
 bool      s_fir_rt_active_l = false;
@@ -1153,6 +1155,36 @@ static inline void reset_harm_exc_states(harm_rt_t *rt)
     memset(&rt->exc_os_r, 0, sizeof(rt->exc_os_r));
 }
 
+static inline void biquad_stage_target_ch(biquad_state_t *dst, const biquad_state_t *src,
+                                          const biquad_state_t *act, bool is_right,
+                                          bool reset_states, bool in_xfade)
+{
+    dst->b0 = src->b0;   dst->b1 = src->b1;   dst->b2 = src->b2;
+    dst->a1 = src->a1;   dst->a2 = src->a2;
+    dst->db0 = src->db0; dst->db1 = src->db1; dst->db2 = src->db2;
+    dst->da1 = src->da1; dst->da2 = src->da2;
+    dst->use_double = src->use_double;
+
+    bool mode_changed = (src->use_double != act->use_double);
+    if (reset_states || mode_changed) {
+        if (is_right) {
+            dst->w1_r = 0.0f; dst->w2_r = 0.0f;
+            dst->dw1_r = 0.0; dst->dw2_r = 0.0;
+        } else {
+            dst->w1_l = 0.0f; dst->w2_l = 0.0f;
+            dst->dw1_l = 0.0; dst->dw2_l = 0.0;
+        }
+    } else if (!in_xfade) {
+        if (is_right) {
+            dst->w1_r = act->w1_r; dst->w2_r = act->w2_r;
+            dst->dw1_r = act->dw1_r; dst->dw2_r = act->dw2_r;
+        } else {
+            dst->w1_l = act->w1_l; dst->w2_l = act->w2_l;
+            dst->dw1_l = act->dw1_l; dst->dw2_l = act->dw2_l;
+        }
+    }
+}
+
 static void consume_pending_updates_core1(void)
 {
     int sr_for_rebuild = 0;
@@ -1163,54 +1195,16 @@ static void consume_pending_updates_core1(void)
     taskENTER_CRITICAL(&s_peq_lock);
     if (s_pending_update) {
         for (int i = 0; i < PEQ_MAX_BANDS; i++) {
-            s_target_biquads_l[i].b0 = s_pending_biquads_l[i].b0;
-            s_target_biquads_l[i].b1 = s_pending_biquads_l[i].b1;
-            s_target_biquads_l[i].b2 = s_pending_biquads_l[i].b2;
-            s_target_biquads_l[i].a1 = s_pending_biquads_l[i].a1;
-            s_target_biquads_l[i].a2 = s_pending_biquads_l[i].a2;
-
-            s_target_biquads_r[i].b0 = s_pending_biquads_r[i].b0;
-            s_target_biquads_r[i].b1 = s_pending_biquads_r[i].b1;
-            s_target_biquads_r[i].b2 = s_pending_biquads_r[i].b2;
-            s_target_biquads_r[i].a1 = s_pending_biquads_r[i].a1;
-            s_target_biquads_r[i].a2 = s_pending_biquads_r[i].a2;
-
-            if (s_pending_reset_states) {
-                s_target_biquads_l[i].w1_l = 0.0f;
-                s_target_biquads_l[i].w2_l = 0.0f;
-                s_target_biquads_r[i].w1_r = 0.0f;
-                s_target_biquads_r[i].w2_r = 0.0f;
-            } else if (!s_in_crossfade) {
-                s_target_biquads_l[i].w1_l = s_active_biquads_l[i].w1_l;
-                s_target_biquads_l[i].w2_l = s_active_biquads_l[i].w2_l;
-                s_target_biquads_r[i].w1_r = s_active_biquads_r[i].w1_r;
-                s_target_biquads_r[i].w2_r = s_active_biquads_r[i].w2_r;
-            }
+            biquad_stage_target_ch(&s_target_biquads_l[i], &s_pending_biquads_l[i],
+                                   &s_active_biquads_l[i], false, s_pending_reset_states, s_in_crossfade);
+            biquad_stage_target_ch(&s_target_biquads_r[i], &s_pending_biquads_r[i],
+                                   &s_active_biquads_r[i], true, s_pending_reset_states, s_in_crossfade);
         }
         for (int l = 0; l < 2; l++) {
-            s_target_loudness_l[l].b0 = s_pending_loudness_bq[l].b0;
-            s_target_loudness_l[l].b1 = s_pending_loudness_bq[l].b1;
-            s_target_loudness_l[l].b2 = s_pending_loudness_bq[l].b2;
-            s_target_loudness_l[l].a1 = s_pending_loudness_bq[l].a1;
-            s_target_loudness_l[l].a2 = s_pending_loudness_bq[l].a2;
-
-            s_target_loudness_r[l].b0 = s_pending_loudness_bq[l].b0;
-            s_target_loudness_r[l].b1 = s_pending_loudness_bq[l].b1;
-            s_target_loudness_r[l].b2 = s_pending_loudness_bq[l].b2;
-            s_target_loudness_r[l].a1 = s_pending_loudness_bq[l].a1;
-            s_target_loudness_r[l].a2 = s_pending_loudness_bq[l].a2;
-
-            if (s_pending_reset_states) {
-                s_target_loudness_l[l].w1_l = 0.0f;
-                s_target_loudness_l[l].w2_l = 0.0f;
-                s_target_loudness_r[l].w1_r = 0.0f;
-                s_target_loudness_r[l].w2_r = 0.0f;
-            } else if (!s_in_crossfade) {
-                s_target_loudness_l[l].w1_l = s_active_loudness_l[l].w1_l;
-                s_target_loudness_l[l].w2_l = s_active_loudness_l[l].w2_l;
-                s_target_loudness_r[l].w1_r = s_active_loudness_r[l].w1_r;
-                s_target_loudness_r[l].w2_r = s_active_loudness_r[l].w2_r;
-            }
+            biquad_stage_target_ch(&s_target_loudness_l[l], &s_pending_loudness_bq[l],
+                                   &s_active_loudness_l[l], false, s_pending_reset_states, s_in_crossfade);
+            biquad_stage_target_ch(&s_target_loudness_r[l], &s_pending_loudness_bq[l],
+                                   &s_active_loudness_r[l], true, s_pending_reset_states, s_in_crossfade);
         }
         s_target_num_bands_l = s_pending_num_bands_l;
         s_target_num_bands_r = s_pending_num_bands_r;
@@ -1379,11 +1373,15 @@ static inline void process_peq_loudness_sample(float in_l, float in_r, float *ou
                 for (int i = clear_l; i < PEQ_MAX_BANDS; i++) {
                     s_active_biquads_l[i].w1_l = 0.0f;
                     s_active_biquads_l[i].w2_l = 0.0f;
+                    s_active_biquads_l[i].dw1_l = 0.0;
+                    s_active_biquads_l[i].dw2_l = 0.0;
                 }
                 int clear_r = s_active_is_flat ? 0 : s_active_num_bands_r;
                 for (int i = clear_r; i < PEQ_MAX_BANDS; i++) {
                     s_active_biquads_r[i].w1_r = 0.0f;
                     s_active_biquads_r[i].w2_r = 0.0f;
+                    s_active_biquads_r[i].dw1_r = 0.0;
+                    s_active_biquads_r[i].dw2_r = 0.0;
                 }
             }
         }
@@ -1391,6 +1389,153 @@ static inline void process_peq_loudness_sample(float in_l, float in_r, float *ou
 
     *out_l_ptr = out_l;
     *out_r_ptr = out_r;
+}
+
+/* Band-major biquad block evaluator:
+ * - Sub-bass bands (f0 < 120 Hz): IEEE-754 double-precision DF2T (eliminates low-f0 quantization noise)
+ * - Mid/high bands (f0 >= 120 Hz): ESP32-S3 PIE SIMD dsps_biquad_f32 (band-major cache locality)
+ */
+static inline void run_biquad_block(biquad_state_t *bq, float *buf, size_t len, bool is_right)
+{
+    if (biquad_is_passthrough(bq)) {
+        return;
+    }
+    if (bq->use_double) {
+        double w1 = is_right ? bq->dw1_r : bq->dw1_l;
+        double w2 = is_right ? bq->dw2_r : bq->dw2_l;
+        const double b0 = bq->db0, b1 = bq->db1, b2 = bq->db2;
+        const double a1 = bq->da1, a2 = bq->da2;
+        for (size_t i = 0; i < len; i++) {
+            double x = (double)buf[i];
+            double y = b0 * x + w1;
+            w1 = b1 * x - a1 * y + w2;
+            w2 = b2 * x - a2 * y;
+            if (fabs(w1) < 1e-30) w1 = 0.0;
+            if (fabs(w2) < 1e-30) w2 = 0.0;
+            buf[i] = (float)y;
+        }
+        if (is_right) {
+            bq->dw1_r = w1; bq->dw2_r = w2;
+        } else {
+            bq->dw1_l = w1; bq->dw2_l = w2;
+        }
+        return;
+    }
+
+    float coef[5] = { bq->b0, bq->b1, bq->b2, bq->a1, bq->a2 };
+    float w[2] = { is_right ? bq->w1_r : bq->w1_l, is_right ? bq->w2_r : bq->w2_l };
+    dsps_biquad_f32(buf, buf, (int)len, coef, w);
+    if (fabsf(w[0]) < 1e-15f) w[0] = 0.0f;
+    if (fabsf(w[1]) < 1e-15f) w[1] = 0.0f;
+    if (is_right) {
+        bq->w1_r = w[0]; bq->w2_r = w[1];
+    } else {
+        bq->w1_l = w[0]; bq->w2_l = w[1];
+    }
+}
+
+static inline void process_peq_loudness_block(size_t chunk)
+{
+    if (s_active_is_flat && !s_in_crossfade) {
+        return;
+    }
+
+    if (!s_in_crossfade) {
+        float pre = s_active_preamp_linear;
+        if (pre != 1.0f) {
+            for (size_t i = 0; i < chunk; i++) {
+                s_fir_in_l[i] *= pre;
+                s_fir_in_r[i] *= pre;
+            }
+        }
+        for (int b = 0; b < s_active_num_bands_l; b++) {
+            run_biquad_block(&s_active_biquads_l[b], s_fir_in_l, chunk, false);
+        }
+        for (int b = 0; b < s_active_num_bands_r; b++) {
+            run_biquad_block(&s_active_biquads_r[b], s_fir_in_r, chunk, true);
+        }
+        if (s_active_loudness_en) {
+            run_biquad_block(&s_active_loudness_l[0], s_fir_in_l, chunk, false);
+            run_biquad_block(&s_active_loudness_l[1], s_fir_in_l, chunk, false);
+            run_biquad_block(&s_active_loudness_r[0], s_fir_in_r, chunk, true);
+            run_biquad_block(&s_active_loudness_r[1], s_fir_in_r, chunk, true);
+        }
+        return;
+    }
+
+    float pre_act = s_active_preamp_linear;
+    float pre_tgt = s_target_preamp_linear;
+    for (size_t i = 0; i < chunk; i++) {
+        float raw_l = s_fir_in_l[i];
+        float raw_r = s_fir_in_r[i];
+        s_fir_in_l[i]    = raw_l * pre_act;
+        s_fir_in_r[i]    = raw_r * pre_act;
+        s_xfade_tgt_l[i] = raw_l * pre_tgt;
+        s_xfade_tgt_r[i] = raw_r * pre_tgt;
+    }
+
+    for (int b = 0; b < s_active_num_bands_l; b++) {
+        run_biquad_block(&s_active_biquads_l[b], s_fir_in_l, chunk, false);
+    }
+    for (int b = 0; b < s_active_num_bands_r; b++) {
+        run_biquad_block(&s_active_biquads_r[b], s_fir_in_r, chunk, true);
+    }
+    if (s_active_loudness_en) {
+        run_biquad_block(&s_active_loudness_l[0], s_fir_in_l, chunk, false);
+        run_biquad_block(&s_active_loudness_l[1], s_fir_in_l, chunk, false);
+        run_biquad_block(&s_active_loudness_r[0], s_fir_in_r, chunk, true);
+        run_biquad_block(&s_active_loudness_r[1], s_fir_in_r, chunk, true);
+    }
+
+    for (int b = 0; b < s_target_num_bands_l; b++) {
+        run_biquad_block(&s_target_biquads_l[b], s_xfade_tgt_l, chunk, false);
+    }
+    for (int b = 0; b < s_target_num_bands_r; b++) {
+        run_biquad_block(&s_target_biquads_r[b], s_xfade_tgt_r, chunk, true);
+    }
+    if (s_target_loudness_en) {
+        run_biquad_block(&s_target_loudness_l[0], s_xfade_tgt_l, chunk, false);
+        run_biquad_block(&s_target_loudness_l[1], s_xfade_tgt_l, chunk, false);
+        run_biquad_block(&s_target_loudness_r[0], s_xfade_tgt_r, chunk, true);
+        run_biquad_block(&s_target_loudness_r[1], s_xfade_tgt_r, chunk, true);
+    }
+
+    float p = s_crossfade_progress;
+    float step = s_crossfade_step;
+    bool finished = false;
+    for (size_t i = 0; i < chunk; i++) {
+        float w = (p >= 1.0f) ? 1.0f : p;
+        s_fir_in_l[i] = (1.0f - w) * s_fir_in_l[i] + w * s_xfade_tgt_l[i];
+        s_fir_in_r[i] = (1.0f - w) * s_fir_in_r[i] + w * s_xfade_tgt_r[i];
+        p += step;
+        if (p >= 1.0f) {
+            finished = true;
+        }
+    }
+    s_crossfade_progress = p;
+    if (finished) {
+        memcpy(s_active_biquads_l, s_target_biquads_l, sizeof(s_active_biquads_l));
+        memcpy(s_active_biquads_r, s_target_biquads_r, sizeof(s_active_biquads_r));
+        memcpy(s_active_loudness_l, s_target_loudness_l, sizeof(s_active_loudness_l));
+        memcpy(s_active_loudness_r, s_target_loudness_r, sizeof(s_active_loudness_r));
+        s_active_preamp_linear = s_target_preamp_linear;
+        s_active_num_bands_l = s_target_num_bands_l;
+        s_active_num_bands_r = s_target_num_bands_r;
+        s_active_is_flat = s_target_is_flat;
+        s_active_loudness_en = s_target_loudness_en;
+        s_in_crossfade = false;
+
+        int clear_l = s_active_is_flat ? 0 : s_active_num_bands_l;
+        for (int i = clear_l; i < PEQ_MAX_BANDS; i++) {
+            s_active_biquads_l[i].w1_l = 0.0f;  s_active_biquads_l[i].w2_l = 0.0f;
+            s_active_biquads_l[i].dw1_l = 0.0;  s_active_biquads_l[i].dw2_l = 0.0;
+        }
+        int clear_r = s_active_is_flat ? 0 : s_active_num_bands_r;
+        for (int i = clear_r; i < PEQ_MAX_BANDS; i++) {
+            s_active_biquads_r[i].w1_r = 0.0f;  s_active_biquads_r[i].w2_r = 0.0f;
+            s_active_biquads_r[i].dw1_r = 0.0;  s_active_biquads_r[i].dw2_r = 0.0;
+        }
+    }
 }
 
 static inline void process_harm_rt_sample(harm_rt_t *rt, float in_l, float in_r,
@@ -1757,7 +1902,7 @@ void peq_dsp_process_interleaved_s24_to_s32(const uint8_t *src_s24_packed, int32
         size_t chunk = num_frames - pos;
         if (chunk > FIR_BLOCK_MAX) chunk = FIR_BLOCK_MAX;
 
-        /* Stage 1: Unpack 24-bit + silence detector + PEQ/Loudness */
+        /* Stage 1: Unpack 24-bit + silence detector, then band-major PEQ/Loudness (double < 120 Hz + PIE SIMD) */
         for (size_t i = 0; i < chunk; i++) {
             const uint8_t *p = &src_s24_packed[(pos + i) * 6];
             int32_t s24_l = (int32_t)((uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)(int8_t)p[2] << 16));
@@ -1769,11 +1914,10 @@ void peq_dsp_process_interleaved_s24_to_s32(const uint8_t *src_s24_packed, int32
                 s_silence_samples = 0;
             }
 
-            float eq_l, eq_r;
-            process_peq_loudness_sample((float)s24_l, (float)s24_r, &eq_l, &eq_r);
-            s_fir_in_l[i] = eq_l;
-            s_fir_in_r[i] = eq_r;
+            s_fir_in_l[i] = (float)s24_l;
+            s_fir_in_r[i] = (float)s24_r;
         }
+        process_peq_loudness_block(chunk);
 
         process_dsp_chunk_f32_to_s32(chunk, &dst_s32[pos * 2], volume_factor,
                                      &blk_pk_l, &blk_pk_r, &blk_sq_l, &blk_sq_r,
@@ -1809,11 +1953,10 @@ void peq_dsp_process_interleaved_s16_to_s32(const int16_t *src_s16, int32_t *dst
                 s_silence_samples = 0;
             }
 
-            float eq_l, eq_r;
-            process_peq_loudness_sample((float)s_l * 256.0f, (float)s_r * 256.0f, &eq_l, &eq_r);
-            s_fir_in_l[i] = eq_l;
-            s_fir_in_r[i] = eq_r;
+            s_fir_in_l[i] = (float)s_l * 256.0f;
+            s_fir_in_r[i] = (float)s_r * 256.0f;
         }
+        process_peq_loudness_block(chunk);
 
         process_dsp_chunk_f32_to_s32(chunk, &dst_s32[pos * 2], volume_factor,
                                      &blk_pk_l, &blk_pk_r, &blk_sq_l, &blk_sq_r,

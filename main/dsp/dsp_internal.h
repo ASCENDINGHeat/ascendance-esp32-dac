@@ -52,9 +52,13 @@
 #define HARM_EXC_MAX_MIX    0.55f
 
 typedef struct {
-    float b0, b1, b2, a1, a2;
-    float w1_l, w2_l;
-    float w1_r, w2_r;
+    float  b0, b1, b2, a1, a2;
+    float  w1_l, w2_l;
+    float  w1_r, w2_r;
+    double db0, db1, db2, da1, da2;
+    double dw1_l, dw2_l;
+    double dw1_r, dw2_r;
+    bool   use_double;
 } biquad_state_t;
 
 typedef struct {
@@ -224,6 +228,12 @@ static inline void set_passthrough_coeffs(biquad_state_t *out_bq)
     out_bq->b2 = 0.0f;
     out_bq->a1 = 0.0f;
     out_bq->a2 = 0.0f;
+    out_bq->db0 = 1.0;
+    out_bq->db1 = 0.0;
+    out_bq->db2 = 0.0;
+    out_bq->da1 = 0.0;
+    out_bq->da2 = 0.0;
+    out_bq->use_double = false;
 }
 
 /* Internal cross-module helpers */
