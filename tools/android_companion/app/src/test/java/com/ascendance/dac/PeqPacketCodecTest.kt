@@ -357,7 +357,7 @@ class PeqPacketCodecTest {
             put(4, 1)
             put(5, 0x41)
             put(40, 1)
-            put(41, 0x1D)
+            put(41, 0x5D)
             put(42, 72)
             put(43, 4)
         }.array()
@@ -371,6 +371,7 @@ class PeqPacketCodecTest {
         assertTrue(msg.dspPro.dynamicBassEnabled)
         assertEquals(72, msg.dspPro.dynamicBassAmountPct)
         assertTrue(msg.dspPro.autoPreampEnabled)
+        assertEquals(2, msg.dspPro.outputTrimLevel)
     }
 
     @Test
@@ -432,6 +433,21 @@ class PeqPacketCodecTest {
         )
         assertArrayEquals(proExp, proPkt.copyOfRange(0, proExp.size))
 
+        val proTrimExp = extractHex("setDspProTrim", "prefixHex")
+        val proTrimPkt = PeqPacketCodec.buildSetDspPro(
+            DspProConfig(
+                tpdfDitherEnabled = true,
+                subsonicFilterEnabled = true,
+                volTaperLogEnabled = true,
+                dynamicBassEnabled = true,
+                dynamicBassAmountPct = 65,
+                autoPreampEnabled = true,
+                outputTrimLevel = 2
+            ),
+            oledViewOverride = 4
+        )
+        assertArrayEquals(proTrimExp, proTrimPkt.copyOfRange(0, proTrimExp.size))
+
         val extRaw = extractHex("extStateV050", "fullHex")
         assertEquals(64, extRaw.size)
         val extMsg = PeqPacketCodec.parseReport(extRaw) as? HidIncomingMessage.ExtendedStateReport
@@ -441,6 +457,7 @@ class PeqPacketCodecTest {
         assertEquals(4, extMsg.dynamics.oledView)
         assertEquals(-4.2f, extMsg.dynamics.autoPreampDb, 0.01f)
         assertEquals(72, extMsg.dspPro.dynamicBassAmountPct)
+        assertEquals(0, extMsg.dspPro.outputTrimLevel)
         assertEquals(4500, extMsg.harmonics.exciterFreqHz)
     }
 }

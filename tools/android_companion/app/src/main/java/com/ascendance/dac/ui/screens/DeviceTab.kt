@@ -58,6 +58,7 @@ fun DeviceTab(
     onToggleOfflineDemo: (Boolean) -> Unit,
     onSetOledView: (Int) -> Unit,
     onSetLogVolumeTaper: (Boolean) -> Unit,
+    onSetOutputTrimLevel: (Int) -> Unit,
     onSetPowerConfig: (Int, Int) -> Unit,
     onSelectThemeMode: (AppThemeMode) -> Unit,
     modifier: Modifier = Modifier
@@ -223,6 +224,21 @@ fun DeviceTab(
                                 onSetLogVolumeTaper(isLog)
                             },
                             shape = SegmentedButtonDefaults.itemShape(index = idx, count = 2),
+                            label = { Text(lbl, fontSize = 11.sp) }
+                        )
+                    }
+                }
+
+                Text("DAC Output Trim", color = colors.onSurfaceVariant, fontSize = 11.sp)
+                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                    listOf(0 to "0 dB", 1 to "-6 dB", 2 to "-12 dB", 3 to "-18 dB").forEachIndexed { idx, (lvl, lbl) ->
+                        SegmentedButton(
+                            selected = state.dspPro.outputTrimLevel == lvl,
+                            onClick = {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onSetOutputTrimLevel(lvl)
+                            },
+                            shape = SegmentedButtonDefaults.itemShape(index = idx, count = 4),
                             label = { Text(lbl, fontSize = 11.sp) }
                         )
                     }

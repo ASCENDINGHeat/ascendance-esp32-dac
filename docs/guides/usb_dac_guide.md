@@ -260,7 +260,7 @@ typedef struct __attribute__((packed)) {
 
 #### `WEBHID_CMD_SET_DSP_PRO` (`0x0F`) & `dsp_pro_v1` Persistence
 `WEBHID_CMD_SET_DSP_PRO` (`0x0F`) configures `v0.5.0` DSP Pro controls in volatile RAM (persisted only on explicit save under global NVS key `"dsp_pro_v1"` with CRC32 + `memcmp` delta verification):
-* `byte 3` (`pro_flags`): `bit 0 = tpdf_dither_en`, `bit 1 = subsonic_18hz_en`, `bit 2 = vol_taper_log_en`, `bit 3 = dynamic_bass_en`, `bit 4 = auto_preamp_en`.
+* `byte 3` (`pro_flags`): `bit 0 = tpdf_dither_en`, `bit 1 = subsonic_18hz_en`, `bit 2 = vol_taper_log_en`, `bit 3 = dynamic_bass_en`, `bit 4 = auto_preamp_en`, `bits 5..6 = output_trim_level` (`0 = 0 dB`, `1 = -6 dB`, `2 = -12 dB`, `3 = -18 dB`).
 * `byte 4`: `dynamic_bass_amount_pct` (`0..100`).
 * `byte 5`: `oled_view` (`0=Classic`, `1=EQ Curve`, `2=VU`, `3=Split`, `4=32-Band FFT Spectrum`, or `0xFF` unchanged).
 

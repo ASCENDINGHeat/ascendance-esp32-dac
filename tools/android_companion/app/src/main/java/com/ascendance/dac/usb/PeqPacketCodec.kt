@@ -232,7 +232,8 @@ object PeqPacketCodec {
             (if (safe.subsonicFilterEnabled) 0x02 else 0x00) or
             (if (safe.volTaperLogEnabled) 0x04 else 0x00) or
             (if (safe.dynamicBassEnabled) 0x08 else 0x00) or
-            (if (safe.autoPreampEnabled) 0x10 else 0x00)
+            (if (safe.autoPreampEnabled) 0x10 else 0x00) or
+            ((safe.outputTrimLevel and 0x03) shl 5)
         bb.put(3, flags.toByte())
         bb.put(4, safe.dynamicBassAmountPct.toByte())
         val viewByte = if (oledViewOverride == 0xFF) 0xFF else oledViewOverride.coerceIn(0, 4)
@@ -287,7 +288,8 @@ object PeqPacketCodec {
                     volTaperLogEnabled = (proFlags and 0x04) != 0,
                     dynamicBassEnabled = (proFlags and 0x08) != 0,
                     dynamicBassAmountPct = (bb.get(42).toInt() and 0xFF).coerceIn(0, 100),
-                    autoPreampEnabled = (proFlags and 0x10) != 0
+                    autoPreampEnabled = (proFlags and 0x10) != 0,
+                    outputTrimLevel = (proFlags shr 5) and 0x03
                 ).clamped()
             } else {
                 DspProConfig(autoPreampEnabled = (dynFlags and 0x40) != 0)

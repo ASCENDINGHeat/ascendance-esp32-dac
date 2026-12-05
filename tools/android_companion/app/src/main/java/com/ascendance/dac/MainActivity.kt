@@ -444,6 +444,9 @@ private fun AscendanceCompanionApp(viewModel: DacViewModel) {
                         onSetLogVolumeTaper = { log ->
                             viewModel.updateDspPro(state.dspPro.copy(volTaperLogEnabled = log))
                         },
+                        onSetOutputTrimLevel = { lvl ->
+                            viewModel.updateDspPro(state.dspPro.copy(outputTrimLevel = lvl))
+                        },
                         onSetPowerConfig = viewModel::updatePowerConfig,
                         onSelectThemeMode = viewModel::setThemeMode
                     )

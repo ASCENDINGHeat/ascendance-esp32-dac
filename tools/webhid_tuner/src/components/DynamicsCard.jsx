@@ -170,6 +170,24 @@ export function DynamicsCard({
 
         <div>
           <div className="control-label-row">
+            <span>DAC Output Trim:</span>
+          </div>
+          <select
+            id="outputTrimSelect"
+            value={clamp(Number(pro.outputTrimLevel) || 0, 0, 3)}
+            onChange={(e) =>
+              emitDspPro({ outputTrimLevel: clamp(parseInt(e.target.value, 10), 0, 3) })
+            }
+          >
+            <option value={0}>0 dB (Full Output)</option>
+            <option value={1}>-6 dB (Sensitive IEM / Amp)</option>
+            <option value={2}>-12 dB (High-Gain Amp)</option>
+            <option value={3}>-18 dB (Very High-Gain Amp)</option>
+          </select>
+        </div>
+
+        <div>
+          <div className="control-label-row">
             <span>Auto-Mute on Silence / OLED Auto-Dim:</span>
           </div>
           <div style={{ display: 'flex', gap: '8px' }}>

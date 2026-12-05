@@ -67,6 +67,7 @@ export const DEFAULT_DSP_PRO = {
   dynamicBassEnabled: false,
   dynamicBassAmount: 40,
   autoPreampEnabled: false,
+  outputTrimLevel: 0,
 };
 
 export function defaultSlotNames() {
@@ -269,12 +270,14 @@ export function encodeSetDspPro(cfg = {}, oledViewOverride = 0xff) {
   const merged = { ...DEFAULT_DSP_PRO, ...(cfg || {}) };
   const { buffer, view } = makeReport();
   view.setUint8(2, CMD_SET_DSP_PRO);
+  const trimLvl = Math.round(clamp(Number(merged.outputTrimLevel) || 0, 0, 3));
   const flags =
     (merged.tpdfDitherEnabled ? 0x01 : 0x00) |
     (merged.subsonicFilterEnabled ? 0x02 : 0x00) |
     (merged.volTaperLogEnabled ? 0x04 : 0x00) |
     (merged.dynamicBassEnabled ? 0x08 : 0x00) |
-    (merged.autoPreampEnabled ? 0x10 : 0x00);
+    (merged.autoPreampEnabled ? 0x10 : 0x00) |
+    ((trimLvl & 0x03) << 5);
   view.setUint8(3, flags);
   view.setUint8(4, Math.round(clamp(Number(merged.dynamicBassAmount) || 0, 0, 100)));
   const viewByte = oledViewOverride === 0xff ? 0xff : clamp(Number(oledViewOverride) || 0, 0, 4);
@@ -339,6 +342,7 @@ export function decodeInputReport(dataView) {
         dynamicBassEnabled: (proFlags & 0x08) !== 0,
         dynamicBassAmount: clamp(dataView.getUint8(42), 0, 100),
         autoPreampEnabled: (proFlags & 0x10) !== 0,
+        outputTrimLevel: (proFlags >> 5) & 0x03,
       };
       oledView = clamp(dataView.getUint8(43), 0, 4);
     }

@@ -273,7 +273,7 @@ describe('WebHID Tuner DSP, Protocol & Parsers', () => {
     dv.setUint8(4, 1);
     dv.setUint8(5, 0x41);
     dv.setUint8(40, 1);
-    dv.setUint8(41, 0x1d); // tpdf(1) | log(4) | dynBass(8) | autoPreamp(16)
+    dv.setUint8(41, 0x5d); // tpdf(1) | log(4) | dynBass(8) | autoPreamp(16) | outputTrim=2(64)
     dv.setUint8(42, 72);
     dv.setUint8(43, 4);
 
@@ -286,6 +286,7 @@ describe('WebHID Tuner DSP, Protocol & Parsers', () => {
       dynamicBassEnabled: true,
       dynamicBassAmount: 72,
       autoPreampEnabled: true,
+      outputTrimLevel: 2,
     });
   });
 
@@ -348,6 +349,21 @@ describe('WebHID Tuner DSP, Protocol & Parsers', () => {
     const proExp = hexToBytes(spec.vectors.setDspProFull.prefixHex);
     expect(Array.from(pro.slice(0, proExp.length))).toEqual(Array.from(proExp));
 
+    const proTrim = encodeSetDspPro(
+      {
+        tpdfDitherEnabled: true,
+        subsonicFilterEnabled: true,
+        volTaperLogEnabled: true,
+        dynamicBassEnabled: true,
+        dynamicBassAmount: 65,
+        autoPreampEnabled: true,
+        outputTrimLevel: 2,
+      },
+      4
+    );
+    const proTrimExp = hexToBytes(spec.vectors.setDspProTrim.prefixHex);
+    expect(Array.from(proTrim.slice(0, proTrimExp.length))).toEqual(Array.from(proTrimExp));
+
     const extBytes = hexToBytes(spec.vectors.extStateV050.fullHex);
     expect(extBytes.length).toBe(64);
     const ext = decodeInputReport(new DataView(extBytes.buffer));
@@ -357,6 +373,7 @@ describe('WebHID Tuner DSP, Protocol & Parsers', () => {
     expect(ext.dynamics.oledView).toBe(4);
     expect(ext.dynamics.autoPreampDb).toBeCloseTo(-4.2, 2);
     expect(ext.dspPro.dynamicBassAmount).toBe(72);
+    expect(ext.dspPro.outputTrimLevel).toBe(0);
     expect(ext.harmonics.exciterFreq).toBe(4500);
   });
 });

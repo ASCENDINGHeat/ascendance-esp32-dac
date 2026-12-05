@@ -136,10 +136,12 @@ data class DspProConfig(
     val volTaperLogEnabled: Boolean = false,
     val dynamicBassEnabled: Boolean = false,
     val dynamicBassAmountPct: Int = 40,
-    val autoPreampEnabled: Boolean = false
+    val autoPreampEnabled: Boolean = false,
+    val outputTrimLevel: Int = 0
 ) {
     fun clamped(): DspProConfig = copy(
-        dynamicBassAmountPct = dynamicBassAmountPct.coerceIn(0, 100)
+        dynamicBassAmountPct = dynamicBassAmountPct.coerceIn(0, 100),
+        outputTrimLevel = outputTrimLevel.coerceIn(0, 3)
     )
 }
 

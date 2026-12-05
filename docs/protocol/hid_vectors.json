@@ -14,8 +14,13 @@
     },
     "setDspProFull": {
       "cmd": "0x0F",
-      "description": "All 5 DSP Pro flags (0x1F), Dynamic Bass 65% (0x41), OLED View=4 (32-Band FFT Spectrum)",
+      "description": "All 5 DSP Pro flags (0x1F), Output Trim=0 (0 dB), Dynamic Bass 65% (0x41), OLED View=4 (32-Band FFT Spectrum)",
       "prefixHex": "51450F1F4104"
+    },
+    "setDspProTrim": {
+      "cmd": "0x0F",
+      "description": "All 5 DSP Pro flags + Output Trim=2 (-12 dB -> bits 5..6 = 2 -> 0x5F), Dynamic Bass 65% (0x41), OLED View=4",
+      "prefixHex": "51450F5F4104"
     },
     "extStateV050": {
       "cmd": "0xFD",
