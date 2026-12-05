@@ -291,6 +291,7 @@ static void update_menu_ui(void)
     peq_dsp_pro_cfg_t pro;
     peq_dsp_get_pro_cfg(&pro);
     ms.vol_taper_log = pro.vol_taper_log_enabled;
+    ms.output_trim_level = pro.output_trim_level;
     ms.subsonic_enabled = pro.subsonic_filter_enabled;
     ms.dynamic_bass_enabled = pro.dynamic_bass_enabled;
     oled_display_update_menu_ex(&ms);
@@ -588,6 +589,15 @@ static void handle_menu_event(const control_event_t *evt)
             peq_dsp_pro_cfg_t pro;
             peq_dsp_get_pro_cfg(&pro);
             pro.vol_taper_log_enabled = !pro.vol_taper_log_enabled;
+            peq_dsp_set_pro_cfg(&pro);
+            update_menu_ui();
+            webhid_peq_notify_state_changed();
+            break;
+        }
+        case MENU_ITEM_OUTPUT_TRIM: {
+            peq_dsp_pro_cfg_t pro;
+            peq_dsp_get_pro_cfg(&pro);
+            pro.output_trim_level = (uint8_t)((pro.output_trim_level + 1U) % 4U);
             peq_dsp_set_pro_cfg(&pro);
             update_menu_ui();
             webhid_peq_notify_state_changed();

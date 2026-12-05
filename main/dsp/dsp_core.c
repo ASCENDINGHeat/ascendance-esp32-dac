@@ -35,6 +35,8 @@ static _Atomic bool s_subsonic_rt_en      = false;
 static dc_block_state_t s_subsonic_dc     = {0};
 static _Atomic bool s_dynbass_rt_en       = false;
 static _Atomic uint8_t s_dynbass_rt_amt   = 40U;
+static _Atomic bool s_ab_bypass_rt        = false;
+static _Atomic uint8_t s_output_trim_rt   = 0U;
 static biquad_state_t s_dynbass_lpf       = {0};
 static float s_dynbass_env                = 0.0f;
 static float s_dynbass_gain               = 0.0f;
@@ -435,6 +437,8 @@ esp_err_t peq_dsp_init(int sample_rate)
     atomic_store_explicit(&s_subsonic_rt_en, s_dsp_pro_cfg.subsonic_filter_enabled, memory_order_release);
     atomic_store_explicit(&s_dynbass_rt_en, s_dsp_pro_cfg.dynamic_bass_enabled, memory_order_release);
     atomic_store_explicit(&s_dynbass_rt_amt, s_dsp_pro_cfg.dynamic_bass_amount_pct, memory_order_release);
+    atomic_store_explicit(&s_ab_bypass_rt, false, memory_order_release);
+    atomic_store_explicit(&s_output_trim_rt, s_dsp_pro_cfg.output_trim_level & 0x03U, memory_order_release);
     audio_pipeline_set_log_volume_taper(s_dsp_pro_cfg.vol_taper_log_enabled);
     init_harmonics_luts_once();
 
@@ -808,6 +812,7 @@ void peq_dsp_set_ab_bypass(bool bypass)
     s_ab_bypass = bypass;
     s_state_gen++;
     taskEXIT_CRITICAL(&s_peq_lock);
+    atomic_store_explicit(&s_ab_bypass_rt, bypass, memory_order_release);
 
     ESP_LOGI(TAG, "Instant A/B Bypass: %s", bypass ? "BYPASSED (Flat)" : "EQ ACTIVE");
     stage_pending_from_active_ex(false, false, false, true);
@@ -979,6 +984,9 @@ void peq_dsp_set_pro_cfg(const peq_dsp_pro_cfg_t *cfg)
     if (clamped.dynamic_bass_amount_pct > 100U) {
         clamped.dynamic_bass_amount_pct = 100U;
     }
+    if (clamped.output_trim_level > 3U) {
+        clamped.output_trim_level = 3U;
+    }
     taskENTER_CRITICAL(&s_peq_lock);
     s_dsp_pro_cfg = clamped;
     taskEXIT_CRITICAL(&s_peq_lock);
@@ -986,6 +994,7 @@ void peq_dsp_set_pro_cfg(const peq_dsp_pro_cfg_t *cfg)
     atomic_store_explicit(&s_subsonic_rt_en, clamped.subsonic_filter_enabled, memory_order_release);
     atomic_store_explicit(&s_dynbass_rt_en, clamped.dynamic_bass_enabled, memory_order_release);
     atomic_store_explicit(&s_dynbass_rt_amt, clamped.dynamic_bass_amount_pct, memory_order_release);
+    atomic_store_explicit(&s_output_trim_rt, clamped.output_trim_level, memory_order_release);
     audio_pipeline_set_log_volume_taper(clamped.vol_taper_log_enabled);
 }
 
@@ -1823,9 +1832,12 @@ static inline void process_dsp_chunk_f32_to_s32(size_t chunk, int32_t *dst_s32, 
         ch_r_ptr = s_fir_out_r;
     }
 
-    /* Stage 3: Harmonics -> Mixer / Crossfeed -> Smooth Volume -> Lookahead Limiter -> TPDF Dither -> 24-bit I2S Pack */
+    /* Stage 3: Harmonics -> Mixer / Crossfeed -> Smooth Volume + Output Trim -> Lookahead Limiter -> TPDF Dither -> 24-bit I2S Pack */
+    static const float k_trim_gain[4] = { 1.0f, 0.50118723f, 0.25118864f, 0.12589254f };
+    uint8_t trim_lvl = atomic_load_explicit(&s_output_trim_rt, memory_order_relaxed) & 0x03U;
+    float target_vol = volume_factor * k_trim_gain[trim_lvl];
     if (s_vol_smooth < 0.0f) {
-        s_vol_smooth = volume_factor;
+        s_vol_smooth = target_vol;
     }
     float pk_l = *blk_pk_l;
     float pk_r = *blk_pk_r;
@@ -1833,7 +1845,8 @@ static inline void process_dsp_chunk_f32_to_s32(size_t chunk, int32_t *dst_s32, 
     float sq_r = *blk_sq_r;
     bool  tpdf_en = atomic_load_explicit(&s_tpdf_dither_rt_en, memory_order_relaxed);
     bool  subsonic_en = atomic_load_explicit(&s_subsonic_rt_en, memory_order_relaxed);
-    bool  dynbass_en = atomic_load_explicit(&s_dynbass_rt_en, memory_order_relaxed);
+    bool  ab_bypass_rt = atomic_load_explicit(&s_ab_bypass_rt, memory_order_relaxed);
+    bool  dynbass_en = !ab_bypass_rt && atomic_load_explicit(&s_dynbass_rt_en, memory_order_relaxed);
     float dynbass_max = (float)atomic_load_explicit(&s_dynbass_rt_amt, memory_order_relaxed) * 0.01f;
     bool  dynbass_run = dynbass_en || (s_dynbass_gain >= 1e-4f);
     bool  fft_cap = atomic_load_explicit(&s_fft_snap_req, memory_order_acquire);
@@ -1849,9 +1862,9 @@ static inline void process_dsp_chunk_f32_to_s32(size_t chunk, int32_t *dst_s32, 
     }
     for (size_t i = 0; i < chunk; i++) {
         float hm_l, hm_r, mx_l, mx_r, fin_l, fin_r;
-        s_vol_smooth += s_vol_smooth_coeff * (volume_factor - s_vol_smooth);
-        if (fabsf(volume_factor - s_vol_smooth) < 1e-6f) {
-            s_vol_smooth = volume_factor;
+        s_vol_smooth += s_vol_smooth_coeff * (target_vol - s_vol_smooth);
+        if (fabsf(target_vol - s_vol_smooth) < 1e-6f) {
+            s_vol_smooth = target_vol;
         }
         float vol_cur = s_vol_smooth;
         process_harmonics_sample(ch_l_ptr[i], ch_r_ptr[i], 1.0f / FULLSCALE_S24_F, FULLSCALE_S24_F, &hm_l, &hm_r);

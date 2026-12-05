@@ -462,6 +462,12 @@ static void format_menu_item_label(int item_idx, const ui_menu_state_t *m, char 
     case MENU_ITEM_VOL_TAPER:
         snprintf(buf, sz, "%d. VolTaper:%s", num, m->vol_taper_log ? "Log" : "Std");
         break;
+    case MENU_ITEM_OUTPUT_TRIM: {
+        static const char *const k_trim_names[4] = { "0dB", "-6dB", "-12dB", "-18dB" };
+        snprintf(buf, sz, "%d. OutTrim:%s", num,
+                 k_trim_names[(m->output_trim_level < 4) ? m->output_trim_level : 0]);
+        break;
+    }
     case MENU_ITEM_SUBSONIC:
         snprintf(buf, sz, "%d. Subsonic:%s", num, m->subsonic_enabled ? "On" : "Off");
         break;

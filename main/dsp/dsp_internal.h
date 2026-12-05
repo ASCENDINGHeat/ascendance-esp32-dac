@@ -170,7 +170,7 @@ typedef struct __attribute__((packed)) {
 typedef struct __attribute__((packed)) {
     uint32_t magic;
     uint16_t version;
-    uint8_t  flags;                  // bit0:tpdf, bit1:subsonic, bit2:log_taper, bit3:dyn_bass
+    uint8_t  flags;                  // bit0:tpdf, bit1:subsonic, bit2:log_taper, bit3:dyn_bass, bits5..6:output_trim (0..3)
     uint8_t  dynamic_bass_amount_pct;// 0..100
     uint32_t crc32;
 } peq_dsp_pro_nvs_v1_t;

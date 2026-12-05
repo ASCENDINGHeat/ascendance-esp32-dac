@@ -250,6 +250,7 @@ void setup_default_dsp_pro(peq_dsp_pro_cfg_t *cfg)
     cfg->vol_taper_log_enabled = false;
     cfg->dynamic_bass_enabled = false;
     cfg->dynamic_bass_amount_pct = 40;
+    cfg->output_trim_level = 0;
 }
 
 esp_err_t save_dsp_pro_nvs_internal(void)
@@ -264,10 +265,12 @@ esp_err_t save_dsp_pro_nvs_internal(void)
     taskEXIT_CRITICAL(&s_peq_lock);
 
     if (snap.dynamic_bass_amount_pct > 100) snap.dynamic_bass_amount_pct = 100;
+    if (snap.output_trim_level > 3) snap.output_trim_level = 3;
     blob.flags = (snap.tpdf_dither_enabled ? 0x01U : 0U) |
                  (snap.subsonic_filter_enabled ? 0x02U : 0U) |
                  (snap.vol_taper_log_enabled ? 0x04U : 0U) |
-                 (snap.dynamic_bass_enabled ? 0x08U : 0U);
+                 (snap.dynamic_bass_enabled ? 0x08U : 0U) |
+                 ((snap.output_trim_level & 0x03U) << 5);
     blob.dynamic_bass_amount_pct = snap.dynamic_bass_amount_pct;
     blob.crc32 = calc_crc32((const uint8_t *)&blob, offsetof(peq_dsp_pro_nvs_v1_t, crc32));
 
@@ -409,6 +412,7 @@ void load_user_profile_nvs(void)
         s_dsp_pro_cfg.dynamic_bass_enabled = (pro_blob.flags & 0x08U) != 0U;
         s_dsp_pro_cfg.dynamic_bass_amount_pct = (pro_blob.dynamic_bass_amount_pct <= 100U)
                                                 ? pro_blob.dynamic_bass_amount_pct : 100U;
+        s_dsp_pro_cfg.output_trim_level = (pro_blob.flags >> 5) & 0x03U;
     }
 
     /* 4. Migrate legacy v0.1.0 NVS v2 / v1 into Slot 0 if NVS v3 absent */

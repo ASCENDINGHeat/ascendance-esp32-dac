@@ -94,7 +94,8 @@ static bool webhid_build_band_packet(uint8_t band_idx, peq_channel_t ch, webhid_
                             (pro.subsonic_filter_enabled ? 0x02U : 0U) |
                             (pro.vol_taper_log_enabled ? 0x04U : 0U) |
                             (pro.dynamic_bass_enabled ? 0x08U : 0U) |
-                            (dyn.auto_preamp_enabled ? 0x10U : 0U);
+                            (dyn.auto_preamp_enabled ? 0x10U : 0U) |
+                            ((pro.output_trim_level & 0x03U) << 5);
         pkt->reserved[28] = 1U; // DSP Pro telemetry schema version 1
         pkt->reserved[29] = pro_flags;
         pkt->reserved[30] = pro.dynamic_bass_amount_pct;
@@ -400,6 +401,7 @@ void tud_hid_set_report_cb(uint8_t instance, uint8_t report_id, hid_report_type_
             pro.vol_taper_log_enabled = (flags & 0x04U) != 0U;
             pro.dynamic_bass_enabled = (flags & 0x08U) != 0U;
             pro.dynamic_bass_amount_pct = (pkt->filter_type <= 100U) ? pkt->filter_type : 100U;
+            pro.output_trim_level = (flags >> 5) & 0x03U;
             peq_dsp_set_pro_cfg(&pro);
             peq_dsp_set_auto_preamp_enabled((flags & 0x10U) != 0U);
             if (pkt->enabled != 0xFFU && pkt->enabled < OLED_VIEW_COUNT) {

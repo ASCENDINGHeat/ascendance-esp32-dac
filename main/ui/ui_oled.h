@@ -38,6 +38,7 @@ typedef enum {
     MENU_ITEM_PREAMP_GAIN,
     MENU_ITEM_AUTO_PREAMP,
     MENU_ITEM_VOL_TAPER,
+    MENU_ITEM_OUTPUT_TRIM,
     MENU_ITEM_SUBSONIC,
     MENU_ITEM_DYN_BASS,
     MENU_ITEM_AUDIO_SOURCE,
@@ -83,6 +84,7 @@ typedef struct {
     uint8_t exciter_mode;
     bool  auto_preamp_enabled;
     bool  vol_taper_log;
+    uint8_t output_trim_level;
     bool  subsonic_enabled;
     bool  dynamic_bass_enabled;
 } ui_menu_state_t;

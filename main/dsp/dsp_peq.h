@@ -233,6 +233,7 @@ typedef struct {
     bool    vol_taper_log_enabled;
     bool    dynamic_bass_enabled;
     uint8_t dynamic_bass_amount_pct; // 0..100
+    uint8_t output_trim_level;       // 0=0dB, 1=-6dB, 2=-12dB, 3=-18dB
 } peq_dsp_pro_cfg_t;
 
 void peq_dsp_set_pro_cfg(const peq_dsp_pro_cfg_t *cfg);
