@@ -10,8 +10,8 @@
 ## 1. Architectural Overview
 
 The USB subsystem configures the ESP32-S3 Native USB OTG PHY as a **USB Composite Device** containing:
-1. **USB Audio Class 1.0 (UAC 1.0) Streaming Interface:** 16-bit / 44.1 kHz, 48 kHz, or 96 kHz stereo isochronous PCM sink with host asynchronous feedback synchronization.
-2. **USB Human Interface Device (HID) Vendor Interface:** 64-byte feature reports allowing direct, driverless WebHID browser communication (FiiO JA11 / Moondrop DSP style live EQ tuning without Wi-Fi).
+1. **USB Audio Class 1.0 (UAC 1.0) Streaming Interface:** 24-bit / `44.1 kHz` or `48.0 kHz` stereo isochronous PCM sink (`EP 0x01 OUT`, `294 B` max packet fitting ESP32-S3's `1,024 B` shared DWC2 FIFO) with I2S-DMA-coupled 10.14 PI+EMA asynchronous feedback (`EP 0x81 IN`).
+2. **USB Human Interface Device (HID) Vendor Interface:** 64-byte reports (`EP 0x02 OUT` / `EP 0x82 IN`, `bInterval = 4 ms`) allowing direct, driverless WebHID browser and native Android Companion live DSP tuning.
 
 ```
                       HOST PC / SMARTPHONE
@@ -25,7 +25,7 @@ The USB subsystem configures the ESP32-S3 Native USB OTG PHY as a **USB Composit
          ┌─────────────────────┴─────────────────────┐
          ▼                                           ▼
    UAC 1.0 Audio Endpoint                  WebHID Vendor Interface
- (tud_audio_rx_done_pre_read_cb)           (tud_hid_set_report_cb)
+  (tud_audio_rx_done_isr -> SPSC)          (tud_hid_set_report_cb)
          │                                           │
          ▼                                           ▼
   PSRAM Ringbuffer                            peq_live_update_band()

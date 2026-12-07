@@ -58,7 +58,7 @@ The unified audio firmware operates in one of three active source modes (or Stan
 
 ## 2. Pop-Free Handover: The 4-Phase Muting Protocol
 
-Switching audio sources or changing sample rates (e.g. 44.1 kHz $\leftrightarrow$ 48 kHz $\leftrightarrow$ 96 kHz) abruptly cuts the continuous I2S bit clock or creates a DC offset jump. This produces an objectionable, potentially speaker-damaging **"pop" or "thump"**.
+Switching audio sources or changing sample rates (e.g. 44.1 kHz $\leftrightarrow$ 48.0 kHz) abruptly cuts the continuous I2S bit clock or creates a DC offset jump. This produces an objectionable, potentially speaker-damaging **"pop" or "thump"**.
 
 To guarantee **100% pop-free transitions**, the state machine executes a 4-phase protocol:
 

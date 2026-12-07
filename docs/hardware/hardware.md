@@ -176,7 +176,7 @@ By taking advantage of pre-assembled, factory-tested breakout modules for the co
 
 | Subsystem | Signal Function | Source Pin (YD-ESP32-S3) | Physical Header Pin | Destination Module | Destination Pin Label | Electrical Characteristics / Signal Type | Required External Components |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| **I2S Audio** | Word Select / Frame Sync | **GPIO 4** | **Left Pin 4** | GY-PCM5102A | **LCK** | Output, 44.1 kHz / 48 kHz / 96 kHz square wave | None |
+| **I2S Audio** | Word Select / Frame Sync | **GPIO 4** | **Left Pin 4** | GY-PCM5102A | **LCK** | Output, 44.1 kHz / 48.0 kHz square wave | None |
 | **I2S Audio** | Serial Data Stream | **GPIO 5** | **Left Pin 5** | GY-PCM5102A | **DIN** | Output, 16-bit / 32-bit Philips format serial PCM | None |
 | **I2S Audio** | Continuous Bit Clock | **GPIO 6** | **Left Pin 6** | GY-PCM5102A | **BCK** | Output, 1.411 MHz (44.1k $\times$ 32) to 3.072 MHz | Keep wire $<10\text{ cm}$ |
 | **I2S Audio** | Hardware Soft Mute | **GPIO 7** | **Left Pin 7** | GY-PCM5102A | **XMT** | Output, Active-LOW (HIGH = Play, LOW = Mute) | Internal pulldown enabled |

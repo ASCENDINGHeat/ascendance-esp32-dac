@@ -101,10 +101,8 @@ Altering biquad filter coefficients instantaneously during playback causes trans
 * A linear interpolation loop smoothly blends between active and target filters over 720 samples (15 ms @ 48 kHz).
 * Once the crossfade is complete, the target biquads become active atomically with zero pointer race conditions.
 
-### 3.5 Dual-MCU Upgrade Roadmap for Bluetooth A2DP & Total RF Isolation
-For installations requiring wireless smartphone streaming while maintaining audiophile DSP quality, the repository specifies an optional **Dual-MCU Distributed Architecture** ([`docs/dual_esp32_architecture.md`](../research/dual_esp32_architecture.md)):
-* **Auxiliary ESP32 Classic (Media & Connectivity Hub):** Hosts Bluetooth Classic A2DP Sink, Wi-Fi streaming, MicroSD storage, and user controls.
-* **Primary ESP32-S3 (Pure DSP & DAC Engine):** Dedicated to USB UAC audio, Xtensa PIE SIMD Parametric Equalization, and driving the PCM5102A DAC over I2S with its radio permanently disabled for total RF silence.
+### 3.5 RF Isolation & Transport Focus
+The ESP32-S3 production firmware keeps Wi-Fi and BLE radios permanently uninitialized for minimum switching noise and deterministic Core 1 DSP latency, focusing exclusively on Asynchronous USB Audio Class 1.0 (`44.1 / 48.0 kHz`, 24-bit) plus WebHID/Android USB control.
 
 ---
 
@@ -113,10 +111,10 @@ For installations requiring wireless smartphone streaming while maintaining audi
 When generating, modifying, or refactoring code within this repository, AI agents MUST strictly comply with these core invariants:
 
 1. **Octal PSRAM Pin Protection (FATAL):** Never allocate, reconfigure, or route signals to `GPIO 33, 34, 35, 36, 37`. These pins are dedicated to the Octal PSRAM bus (`APS6404L`). Accessing them triggers an unrecoverable kernel panic.
-2. **Never Propose Bluetooth Classic (A2DP) on ESP32-S3:** The ESP32-S3 silicon does not support BR/EDR. Attempts to import `esp_a2dp_api.h` or enable Bluetooth Classic will fail compilation. Media streaming must use USB UAC, Wi-Fi HTTP, or an external ESP32 co-processor.
+2. **Never Propose Bluetooth Classic (A2DP) on ESP32-S3:** The ESP32-S3 silicon does not support BR/EDR. Attempts to import `esp_a2dp_api.h` or enable Bluetooth Classic will fail compilation.
 3. **Core 1 Isolation for Audio DSP:** The real-time audio loop must execute strictly on **Core 1** at high priority (Priority 10). Never run non-deterministic tasks (USB stack, NVS flash commits, display I2C) on Core 1.
-4. **Zero Dynamic Allocation in Audio Loops:** Never call `malloc()`, `calloc()`, or `realloc()` inside `audio_dsp_task` or `peq_dsp_process_interleaved_s16()`. Pre-allocate all buffers in static BSS or during initialization.
-5. **Hard Saturation Clamping:** Clamp all floating-point DSP output samples to signed 16-bit integer boundaries (`[-32768, 32767]`) before casting to `int16_t`.
+4. **Zero Dynamic Allocation in Audio Loops:** Never call `malloc()`, `calloc()`, or `realloc()` inside `audio_dsp_task` or `peq_dsp_process_interleaved_s24_to_s32()`. Pre-allocate all buffers in static BSS or during initialization.
+5. **Hard 24-Bit Saturation Clamping:** Clamp all floating-point DSP output samples to signed 24-bit full-scale boundaries (`[-8388608.0f, 8388607.0f]`) before MSB-aligning into 32-bit I2S slots (`int32_t`).
 6. **Flash Wear Protection:** Never write to NVS flash inside real-time control loops or WebHID slider dragging callbacks. All slider adjustments must be applied volatilely in SRAM, reserving flash writes for explicit user commit commands.
 7. **Hardware Soft-Mute Protocol:** Always pull `GPIO 7 LOW` before altering I2S clock dividers, switching audio sample rates, or transitioning audio sources. Hold mute for at least 15 ms, reconfigure the pipeline, and hold for 15 ms after unmuting.
 8. **I2S Master Clock Synthesizer:** Do NOT configure an external MCLK GPIO on the ESP32-S3. The GY-PCM5102A hardware board has its `SCK` jumper tied to `L` (GND) to utilize its internal low-jitter PLL derived directly from BCK (GPIO 6).

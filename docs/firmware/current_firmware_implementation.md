@@ -164,30 +164,31 @@ All coefficients are normalized by dividing by $a_0$ (with `isfinite()` and near
 
 ### 4.3 Double-Buffered 15 ms Click-Free Crossfader, A/B Toggle & Cross-Core Staging
 When parameters, channel mode, matrix/crossfeed, or A/B bypass state change:
-1. Core 0 computes new biquads and mixer coefficients on the stack outside locks, then atomically stages `s_pending_*` under `portMUX_TYPE` spinlock (`s_peq_lock`) with generation validation (`s_state_gen`).
-2. Core 1 (`peq_dsp_process_interleaved_s24_to_s32` / `peq_dsp_process_interleaved_s16_to_s32`) consumes staged updates into `s_target_*` and runs an interpolation loop across $N_{\text{fade}} = \text{round}(0.015 \times f_s)$ samples ($662 / 720 / 1440$ samples):
+1. Core 0 computes new biquads (promoting `f0 < 120 Hz` to `double`-precision DF2T and `>= 120 Hz` to band-major `esp-dsp` `dsps_biquad_f32` PIE SIMD) and mixer coefficients in static BSS staging structs outside locks, then atomically stages `s_pending_*` under `portMUX_TYPE` spinlock (`s_peq_lock`) with generation validation (`s_state_gen`).
+2. Core 1 (`peq_dsp_process_interleaved_s24_to_s32` / `peq_dsp_process_interleaved_s16_to_s32`) consumes staged updates into `s_target_*` and runs an interpolation loop across $N_{\text{fade}} = \text{round}(0.015 \times f_s)$ samples ($662 / 720$ samples at `44.1 / 48.0 kHz`):
    $$y[n] = (1.0 - \beta) \cdot y_{\text{active}}[n] + \beta \cdot y_{\text{target}}[n], \quad \beta \in [0.0, 1.0]$$
-3. **Preamp-Normalized Instant A/B Bypass:** `peq_dsp_set_ab_bypass()` (`0x08`) toggles flat EQ comparison across the 15 ms crossfade while keeping `preamp_gain_db` engaged so A vs. B remains loudness-matched (transient only, never persisted to NVS). When `ab_bypass == true`, Equal Loudness and both the Bass Enhancer and Harmonic Exciter smoothly crossfade to dry bypass over `15 ms`.
+3. **Preamp-Normalized Instant A/B Bypass:** `peq_dsp_set_ab_bypass()` (`0x08`) toggles flat EQ comparison across the 15 ms crossfade while keeping `preamp_gain_db` engaged so A vs. B remains loudness-matched (transient only, never persisted to NVS). When `ab_bypass == true`, Equal Loudness, Dynamic Bass, Bass Enhancer, and Harmonic Exciter all smoothly crossfade to 100% dry bypass over `15 ms`.
 
-### 4.4 Saturation Protection, Auto-Preamp, Subsonic HPF, Limiter, Loudness & FIR
+### 4.4 Saturation Protection, Auto-Preamp, Output Trim, Subsonic HPF, Limiter, Loudness & FIR
 * **Pre-Gain Headroom & Auto-Preamp Guard:** Manual pre-attenuation ($0.0\text{ to }-12.0\text{ dB}$) plus optional **Auto-Preamp Headroom Guard** (`0x0B` bit `0x04` / `0x0F` bit `0x10`) that sweeps active L/R biquad + Equal Loudness cascades across `20 Hz..20 kHz` on Core 0 and applies automatic attenuation to prevent digital clipping.
+* **DAC Output Trim (`0 / -6 / -12 / -18 dB`):** Click-free per-sample-smoothed output sensitivity trim (`0x0F` / `0xFD` `pro_flags` bits `5..6`, persisted in `dsp_pro_v1`) to match sensitive IEMs or high-gain desktop amplifiers at 100% digital volume.
 * **Global 18 Hz Subsonic / DC Blocker & 24-Bit TPDF Dither:** Optional 1st-order `18 Hz` HPF before the limiter (`0x0F` bit `0x02`) and toggleable 24-bit triangular-PDF dither (`0x0F` bit `0x01`).
-* **True-Peak Limiter, Soft Clipper & Lock-Free Post-DSP VU:** `1.5 ms` lookahead circular stereo delay buffer (`LA_MAX_FRAMES = 144` frames @ 96 kHz), `-0.5 dBFS` (`7918595.0f`) ceiling with `0.4 ms` attack / `100 ms` release envelope, followed by asymptotic soft-knee saturation above `-0.2 dBFS` (`8196846.0f`) ahead of `clamp_s24_to_s32()`. VU peak/RMS telemetry and the `1024`-sample mono FFT snapshot (`PEQ_FFT_SIZE = 1024`) tap post-DSP output lock-free via C11 `_Atomic`.
+* **True-Peak Limiter, Soft Clipper & Lock-Free Post-DSP VU:** `1.5 ms` lookahead circular stereo delay buffer (`LA_MAX_FRAMES = 144`), `-0.5 dBFS` (`7918595.0f`) ceiling with `0.4 ms` attack / `100 ms` release envelope, followed by asymptotic soft-knee saturation above `-0.2 dBFS` (`8196846.0f`) ahead of `clamp_s24_to_s32()`. VU peak/RMS telemetry and the `1024`-sample mono FFT snapshot (`PEQ_FFT_SIZE = 1024`) tap post-DSP output lock-free via C11 `_Atomic`.
 * **Equal Loudness (ISO 226):** Modes `0=Off`, `1=ISO Mild` (`+4.0 dB` @ 80 Hz / `+1.5 dB` @ 10 kHz), `2=ISO Full` (`+6.5 dB` / `+2.5 dB`), dynamically scaled when master volume `< 80%` and defeated cleanly during A/B bypass.
-* **FIR Impulse Filter (`esp-dsp`):** Hardware PIE-accelerated `dsps_fir_f32` convolution with sample-rate adaptive tap limit (`256` taps/ch @ `44.1 / 48 kHz`, `128` taps/ch @ `96 kHz`) stored in 16-byte aligned internal DRAM and NVS keys `fir_taps_l`/`fir_taps_r`.
+* **FIR Impulse Filter (`esp-dsp`):** Hardware PIE-accelerated `dsps_fir_f32` convolution supporting up to `256` taps/ch (`44.1 / 48.0 kHz`) stored in 16-byte aligned internal DRAM and NVS keys `fir_taps_l`/`fir_taps_r`.
 
 ### 4.5 Psychoacoustic Bass Enhancer, Dynamic Bass & Harmonic Exciter
 * **C API & Clamped Ranges ([`main/dsp/dsp_peq.h`](../../main/dsp/dsp_peq.h)):** Configured via `peq_dsp_set_harmonics_cfg()` / `peq_dsp_get_harmonics_cfg()` (`PEQ_EXCITER_TUBE = 0`, `PEQ_EXCITER_TAPE = 1`, `PEQ_EXCITER_AIR = 2`, amounts `0..100%`, Bass cutoff `50..150 Hz`, Exciter cutoff `1500..8000 Hz`) and `peq_dsp_set_pro_cfg()` (Dynamic Bass enable + `0..100%` amount).
-* **Signal Chain Placement:** Executes on Core 1 **after** Stage 1 (PEQ + Equal Loudness) and Stage 2 (`esp-dsp` FIR Impulse Filter), and **before** Stage 3 (`2×2` Channel Matrix & BS2B Crossfeed $\rightarrow$ `18 Hz` Subsonic HPF $\rightarrow$ Master Volume $\rightarrow$ `-0.5 dBFS` Lookahead Limiter $\rightarrow$ 24-bit TPDF dither & clamp).
-* **PSRAM Waveshaper LUTs & Static DIRAM State:** Inside `peq_dsp_init()`, `4096`-point `float32` interpolated waveshaper LUTs (`HARM_LUT_SIZE = 4096`) are allocated once in Octal PSRAM (`MALLOC_CAP_SPIRAM`) for Bass (`2f + 3f`) and Exciter (`Tube / Tape / Air`) with static internal DIRAM `2×` polyphase half-band oversampling (`<= 48 kHz`).
-* **Dynamic Bass (Envelope-Controlled Sub-Bass):** Runs a `90 Hz` 2nd-order Butterworth LPF with `5 ms` attack / `120 ms` release envelope follower and `20 ms` gain smoother that boosts quiet/moderate sub-bass (up to `+6 dB` at `100%`) and ducks smoothly above `-18 dBFS` toward `-3 dBFS`, with zero-CPU bypass when disabled.
-* **Click-Free 15 ms Crossfade & A/B Bypass:** Parameter changes stage from Core 0 under `portMUX_TYPE` (`s_peq_lock`) and crossfade wet/dry smoothly on Core 1 over `15 ms`; `ab_bypass == true` (`0x08`) fades both harmonic stages to dry bypass over `15 ms`.
+* **Signal Chain Placement:** Executes on Core 1 **after** Stage 1 (PEQ + Equal Loudness) and Stage 2 (`esp-dsp` FIR Impulse Filter), and **before** Stage 3 (`2×2` Channel Matrix & 4-level BS2B Crossfeed $\rightarrow$ `18 Hz` Subsonic HPF $\rightarrow$ Master Volume & Output Trim $\rightarrow$ `-0.5 dBFS` Lookahead Limiter $\rightarrow$ 24-bit TPDF dither & clamp).
+* **PSRAM Waveshaper LUTs & Static DIRAM State:** Inside `peq_dsp_init()`, `4096`-point `float32` interpolated waveshaper LUTs (`HARM_LUT_SIZE = 4096`) are allocated once in Octal PSRAM (`MALLOC_CAP_SPIRAM`) for Bass (`2f + 3f`) and Exciter (`Tube / Tape / Air`) with static internal DIRAM `2×` polyphase half-band oversampling at `44.1 / 48.0 kHz`.
+* **Dynamic Bass (Envelope-Controlled Sub-Bass):** Runs a `90 Hz` 2nd-order Butterworth LPF with `5 ms` attack / `120 ms` release envelope follower and `20 ms` gain smoother that boosts quiet/moderate sub-bass (up to `+6 dB` at `100%`) and ducks smoothly above `-18 dBFS` toward `-3 dBFS`, with zero-CPU bypass when disabled and true-dry gating during A/B Bypass.
+* **Click-Free 15 ms Crossfade & A/B Bypass:** Parameter changes stage from Core 0 under `portMUX_TYPE` (`s_peq_lock`) and crossfade wet/dry smoothly on Core 1 over `15 ms`; `ab_bypass == true` (`0x08`) fades Dynamic Bass and both harmonic stages to dry bypass over `15 ms`.
 
 ### 4.6 8 Editable DAC Presets (`NVS v3`), `harm_cfg_v1` & `dsp_pro_v1` Persistence
 All hardcoded factory presets (`Flat`, `Bass Boost`, `Harman`) have been removed in `v0.2.0`. The firmware initializes **8 fully editable, custom-named DAC preset slots (`Slot 0..7`)** (`peq_slot_0`..`peq_slot_7` + global `nvs_meta_v3` in namespace `audio_peq`):
 * On clean boot or `peq_dsp_reset_slot_to_flat()`, all 8 slots seed to **Reference Flat** (`"Slot 1"`..`"Slot 8"`, 5 ISO bands @ `0.0 dB`).
-* Legacy `v0.1.0` NVS v2 (`user_cfg_v2`) or V1 (`user_profile`) blobs automatically migrate into `Slot 0`.
-* **Global Harmonics & DSP Pro Keys (`"harm_cfg_v1"`, `"dsp_pro_v1"`):** Global Harmonics (`0x0E`) and DSP Pro (`0x0F`) settings persist in NVS with CRC32 + `memcmp` delta verification. Live HID and OLED menu changes remain volatile in RAM and are written to flash **only** on explicit save (`peq_dsp_save_user_profile_nvs()` / `0x05` / long-press Save).
+* Legacy `v0.1.0` NVS blobs (`user_cfg_v2` / `user_profile`) automatically migrate into `Slot 0`.
+* **Global Harmonics & DSP Pro Keys (`"harm_cfg_v1"`, `"dsp_pro_v1"`):** Global Harmonics (`0x0E`) and DSP Pro (`0x0F`, including Output Trim, Dynamic Bass, Subsonic, TPDF Dither, Auto-Preamp, and Volume Taper) persist in NVS with CRC32 + `memcmp` delta verification. Live HID and OLED menu changes remain volatile in RAM and are written to flash **only** on explicit save (`peq_dsp_save_user_profile_nvs()` / `0x05` / long-press Save).
 
 ---
 
@@ -198,17 +199,17 @@ Implemented in [`main/audio/audio_i2s.c`](../../main/audio/audio_i2s.c).
 * **I2S Configuration:**
   - Standard Philips I2S format (`I2S_COMM_MODE_STAND_I2S`).
   - Bit depth: **32-bit stereo slots** (`I2S_DATA_BIT_WIDTH_32BIT`) carrying 24-bit MSB-aligned PCM (`audio_pipeline_write_s32()`).
-  - Clock frequencies: **44,100 Hz**, **48,000 Hz** (default), and **96,000 Hz**, dynamically reclocked on Core 1 via safe zero-pop transition (`mute HIGH -> LOW -> disable -> reconfig_std_clock -> enable -> unmute`).
+  - Clock frequencies: **44,100 Hz** and **48,000 Hz** (default), dynamically reclocked on Core 1 via safe zero-pop transition (`mute HIGH -> LOW -> disable -> reconfig_std_clock -> enable -> unmute`).
   - Clock Source: Internal PLL (`I2S_CLK_SRC_DEFAULT`).
   - MCLK: Synthesized internally by PCM5102A's internal PLL from BCK.
-* **DMA Buffering:**
-  - 8 DMA descriptors $\times$ 256 stereo frames $\times$ 8 bytes = 16,384 bytes DMA FIFO (~42.7 ms at 48 kHz, ~21.3 ms at 96 kHz).
+* **DMA Buffering & Sync Telemetry:**
+  - 8 DMA descriptors $\times$ 256 stereo frames $\times$ 8 bytes = 16,384 bytes DMA FIFO (~42.7 ms at 48 kHz, ~46.4 ms at 44.1 kHz), with IRAM-safe `on_sent`/`on_send_q_ovf` telemetry feeding the 10.14 PI+EMA USB async feedback loop.
 * **Hardware Soft-Mute, USB Suspend & Zero-Signal Auto-Mute (GPIO 7):**
   - Pin pulled LOW on boot, during source handover/reclocking, on USB bus suspend (`tud_suspend_cb` releasing `ESP_PM_CPU_FREQ_MAX` down to `80 MHz`), and after configurable digital silence (`abs <= 2` on 24-bit, default `10 s`), waking smoothly with a `1 ms` linear soft ramp.
-* **Master Volume Engine:**
-  - Quadratic perceptual volume taper (`norm * norm` where `norm = volume_percent / 100.0f`), coupled to `peq_dsp_notify_volume_pct()` for Fletcher-Munson equal-loudness compensation.
-* **Startup Verification Chime:**
-  - Synthesizes an ascending four-note chime (C5 $523.25\text{ Hz}$, E5 $659.25\text{ Hz}$, G5 $783.99\text{ Hz}$, C6 $1046.50\text{ Hz}$) on boot to verify end-to-end analog hardware integrity.
+* **Master Volume Engine & Per-Sample Smoother:**
+  - Supports both **Standard** quadratic taper (`norm * norm`) and **Logarithmic dB** taper (`-60..0 dB`, IEM-friendly) via `audio_pipeline_set_log_volume_taper()`, smoothed per-sample on Core 1 and coupled to `peq_dsp_notify_volume_pct()` for Fletcher-Munson equal-loudness compensation.
+* **Debug-Gated Startup Verification Chime:**
+  - Controlled by `CONFIG_ASCENDANCE_STARTUP_CHIME` (`default n` in `main/Kconfig.projbuild` so production builds boot silently and safely for sensitive IEMs; when enabled, synthesizes an ascending four-note C5/E5/G5/C6 chime from static BSS).
 
 ---
 
@@ -238,21 +239,21 @@ The system coordinates three operational audio modes using the **4-Phase Zero-Po
 
 ## 7. User Controls & Hardware UI
 
-Implemented in [`main/hal/hal_hal/hal_controls.c`](../../main/hal/hal_hal/hal_controls.c), [`main/ui/ui_oled.c`](../../main/ui/ui_oled.c), and [`main/main.c`](../../main/main.c).
+Implemented in [`main/hal/hal_controls.c`](../../main/hal/hal_controls.c), [`main/ui/ui_oled.c`](../../main/ui/ui_oled.c), and [`main/main.c`](../../main/main.c).
 
 ### 7.1 Physical Controls & SSD1306 OLED Engine (Core 0)
 * **I2C Auto-Probe, Hot-Plug & Burn-In Guard:** Auto-probes `0x3C` / `0x3D` (`10 ms` I2C timeout) with non-blocking `2 s` reconnect probe, `60 s` contrast dimmer (`0x81 0x1F`) + `±1 px` periodic shift, and `180 s` idle sleep (`0xAE`).
-* **Cycleable OLED Screen Views (`OLED_VIEW_*`):** `0=Classic` (HUD), `1=EQ Curve` (`128×28` response plot), `2=VU Meters` (dual horizontal Peak/RMS + `300 ms` peak hold + `CLIP`/`LIM` flags), `3=Split` (`94 px` curve + `30 px` vertical VU).
+* **Cycleable OLED Screen Views (`OLED_VIEW_*`):** `0=Classic` (HUD), `1=EQ Curve` (`128×28` response plot), `2=VU Meters` (dual horizontal Peak/RMS `-60..0 dBFS` + `300 ms` peak hold + `CLIP`/`LIM` flags), `3=Split` (`94 px` curve + `30 px` vertical VU), `4=Spectrum` (real-time 32-band `1024`-pt FFT `47 Hz..18 kHz` with `600 ms` peak-hold dots).
 
 #### 1. Default Playback Mode (Normal Operation)
 * **Rotary Rotation (GPIO 15/16):** Adjusts master volume in $\pm 2\%$ increments with instant HUD overlay and dynamic WS2812B scaling.
 * **Encoder Push Switch (GPIO 17):** Short Click toggles Master Mute; Double-Click commits active slot & dynamics to DAC flash (`Save to DAC`); Long Press (`>800 ms`) cycles active audio input.
 * **Button 1 (GPIO 18 / ◄ / SW6):** Short Click opens Main Menu; Long Press cycles DAC preset slots backward (`Slot 8`..`1`).
-* **Button 2 (GPIO 10 / ► / SW_NAV2):** Short Click cycles DAC preset slots forward (`Slot 1`..`8`); Double-Click cycles **OLED Screen View** (`Classic -> EQ Curve -> VU Meters -> Split`).
+* **Button 2 (GPIO 10 / ► / SW_NAV2):** Short Click cycles DAC preset slots forward (`Slot 1`..`8`); Double-Click cycles **OLED Screen View** (`Classic -> EQ Curve -> VU Meters -> Split -> Spectrum`).
 
-#### 2. Main Menu Navigation Mode (13 Items)
-* **Rotary Rotation / Button 2 (►):** Scrolls through all 13 options (every rendered string $\le 20$ chars at `x = 2`): `1. Live EQ Adjust`, `2. Slot:<Name>`, `3. A/B:<Active/Bypass>`, `4. Crossfeed:<Off/Low/High>`, `5. Loudness:<Off/Mild/Full>`, `6. Limiter:<On/Off>`, `7. View:<Classic/Curve/VU/Split>`, `8. Bass Enh:<On/Off>`, `9. Exciter:<Off/Tube/Tape/Air>`, `10. Preamp:<dB>`, `11. Input:<Source>`, `12. Save to DAC`, `13. Exit Menu`.
-* **Encoder Switch (GPIO 17):** Confirms/cycles highlighted item (`8. Bass Enh` toggles `On/Off`, `9. Exciter` cycles `Off -> Tube -> Tape -> Air -> Off`, both triggering an immediate `0xFD` WebHID telemetry notification via `webhid_peq_notify_state_changed()`); Long Press saves immediately to DAC (`"Saved to DAC"`).
+#### 2. Main Menu Navigation Mode (18 Items)
+* **Rotary Rotation / Button 2 (►):** Scrolls through all 18 options (every rendered string $\le 20$ chars at `x = 2`): `1. Live EQ Adjust`, `2. Slot:<Name>`, `3. A/B:<Active/Bypass>`, `4. Crossfeed:<Off/CM/JM/JM+>`, `5. Loudness:<Off/Mild/Full>`, `6. Limiter:<On/Off>`, `7. View:<Classic/Curve/VU/Split/Spectrum>`, `8. Bass Enh:<On/Off>`, `9. Exciter:<Off/Tube/Tape/Air>`, `10. Preamp:<dB>`, `11. AutoPreamp:<On/Off>`, `12. VolTaper:<Std/Log>`, `13. OutTrim:<0/-6/-12/-18dB>`, `14. Subsonic:<On/Off>`, `15. DynBass:<Off/pct>`, `16. Input:<Source>`, `17. Save to DAC`, `18. Exit Menu`.
+* **Encoder Switch (GPIO 17):** Confirms/cycles highlighted item (triggering an immediate `0xFD` WebHID telemetry notification via `webhid_peq_notify_state_changed()`); Long Press saves immediately to DAC (`"Saved to DAC"`).
 * **Button 1 (◄):** Exits menu back to Playback Mode.
 
 #### 3. On-Device Live EQ Adjust Mode (Digit-by-Digit PEQ Tuner)
@@ -345,4 +346,4 @@ Location: [`tools/webhid_tuner/`](../../tools/webhid_tuner/) (`src/`, `public/ma
   ```bash
   idf.py -p /dev/ttyACM0 flash monitor
   ```
-* **Verification Status:** Verified on `v0.4.1` across ESP-IDF v6.1 CI (`build.yml`), Android Companion CI (`android.yml`), local WebHID Vitest + `esbuild` single-file bundle, and physical ESP32-S3 + PCM5102A + SSD1306 hardware.
+* **Verification Status:** Verified on `v0.5.0` across ESP-IDF v6.1 CI (`build.yml`), Android Companion CI (`android.yml`), WebHID Vitest + `esbuild` single-file bundle, shared `docs/protocol/hid_vectors.json` golden tests, and physical ESP32-S3 + PCM5102A + SSD1306 hardware.

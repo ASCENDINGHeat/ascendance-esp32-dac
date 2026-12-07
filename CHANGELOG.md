@@ -2,24 +2,29 @@
 
 All notable changes to **Project ASCENDANCE** are documented in this file.
 
-## [v0.5.0] — Unreleased
+## [v0.5.0] — 2026-12-07
 
 ### Added (ESP32-S3 Firmware, OLED, WebHID & Android Parity)
+- **Double-Precision Sub-Bass Biquads (`< 120 Hz`) & Band-Major `esp-dsp` PIE SIMD Engine:** Automatically promotes sub-bass biquad filters (`f0 < 120 Hz`) to `double`-precision Direct Form II Transposed to eliminate low-frequency quantization noise, while executing `>= 120 Hz` bands through band-major `espressif/esp-dsp` `dsps_biquad_f32` PIE SIMD kernels on Core 1.
 - **Real-Time 32-Band 1024-pt FFT Spectrum Analyzer (`OLED_VIEW_SPECTRUM`, 5th OLED View):** Lock-free `1024`-sample post-DSP mono capture on Core 1 (zero overhead when inactive) feeding `espressif/esp-dsp` `dsps_fft2r_fc32` + Hann window in static BSS on Core 0 (`oled_ui_task`) to render 32 logarithmic bars (`47 Hz..18 kHz`) with `600 ms` peak-hold dots, selectable across OLED, WebHID, and Android Companion.
-- **Dynamic Bass (Envelope-Controlled Sub-Bass):** Core 1 `90 Hz` 2nd-order Butterworth sub-bass stage (`5 ms` attack / `120 ms` release, `20 ms` gain smoother, `0–100%` amount) that boosts low/moderate passages and smoothly ducks above `-18 dBFS` toward `-3 dBFS`, with zero-CPU bypass when disabled and full OLED/WebHID/Android controls.
+- **Dynamic Bass (Envelope-Controlled Sub-Bass):** Core 1 `90 Hz` 2nd-order Butterworth sub-bass stage (`5 ms` attack / `120 ms` release, `20 ms` gain smoother, `0–100%` amount) that boosts low/moderate passages and smoothly ducks above `-18 dBFS` toward `-3 dBFS`, with zero-CPU bypass when disabled, true-dry gating during A/B Bypass, and full OLED/WebHID/Android controls.
 - **4-Level Tonal-Neutral BS2B Headphone Crossfeed:** Upgraded Crossfeed to `Off`, `Chu Moy` (`700 Hz / -4.5 dB`), `Jan Meier` (`700 Hz / -6.0 dB`), and `J. Meier` (`650 Hz / -9.5 dB`) with coherent low-frequency normalization across Firmware, OLED (`Off/CM/JM/JM+`), WebHID, and Android.
 - **Auto-Preamp Headroom Guard:** Sweeps active L/R biquad + Equal Loudness cascades across `20 Hz..20 kHz` on Core 0 and applies automatic headroom attenuation (`0x0B` bit `0x04`, `0xFD` bit `0x40` + byte `39` live `auto_att_x10` readout) to prevent digital clipping.
 - **DAC Output Trim (`0 / -6 / -12 / -18 dB`):** Added click-free per-sample-smoothed output sensitivity trim (`0x0F` / `0xFD` `pro_flags` bits `5..6`, persisted in `dsp_pro_v1`) across Firmware, OLED (`OutTrim:0dB/-6dB/-12dB/-18dB`), WebHID, and Android to match high-gain desktop amps or sensitive IEMs at 100% digital volume.
-- **True-Dry A/B Bypass:** Gated Dynamic Bass smoothly to zero when A/B Bypass is active so A/B comparisons are 100% dry.
+- **AutoEQ Quick-Import (WebHID & Android):** Paste or drop `ParametricEQ.txt` profiles with 1-click 64-point cascade Auto-Preamp calculation and 16-character DAC Slot Name auto-fill.
 - **Selectable Logarithmic dB Volume Taper (`-60..0 dB`):** Added IEM-friendly logarithmic volume curve alongside the standard quadratic taper (`audio_pipeline_set_log_volume_taper()`), toggleable on OLED (`VolTaper:Std/Log`), WebHID, and Android.
 - **Global 18 Hz Subsonic / DC Blocker & 24-Bit TPDF Dither Toggles:** Added a 1st-order `18 Hz` subsonic filter before the limiter plus full WebHID & Android UI controls for both Subsonic and 24-Bit TPDF Dither.
 - **Post-DSP Output VU Metering:** Moved Core 1 VU peak/RMS tap & TPDF dither gate to true post-DSP output (post-volume, post-limiter, post-soft-clip, pre-dither) while preserving raw-input silence detection for Auto-Mute.
-- **HID `CMD_SET_DSP_PRO` (`0x0F`) & `dsp_pro_v1` NVS Blob:** Versioned 64-byte extension command (`0x0F`), backward-compatible `0xFD` bytes `40..43` (`reserved[28..31]`) telemetry mirror, and CRC32-verified `dsp_pro_v1` flash persistence.
+- **HID `CMD_SET_DSP_PRO` (`0x0F`) & `dsp_pro_v1` NVS Blob:** Versioned 64-byte extension command (`0x0F`), backward-compatible `0xFD` bytes `40..43` (`reserved[28..31]`) telemetry mirror, CRC32-verified `dsp_pro_v1` flash persistence, and shared cross-platform golden test vectors in `docs/protocol/hid_vectors.json`.
 
-### Refactored & Optimized
+### Fixed
+- **Core 0 Stack Overflow Guard:** Moved large `peq_rt_slot_t` staging structs off `oled_ui_task` and Core 0 caller stacks into static BSS after double-precision biquad expansion.
+
+### Refactored, Tested & Cleaned Up
 - **Subsystem Modularization & Standardized Filenames (M1–M5):** Reorganized `main/` into `main/audio/` (`audio_i2s`, `audio_arbiter`), `main/dsp/` (`dsp_peq.h`, `dsp_internal.h`, `dsp_core`, `dsp_biquad`, `dsp_harmonics`, `dsp_mixer_fir`, `dsp_nvs`), `main/usb/` (`usb_uac`, `usb_hid`), `main/ui/` (`ui_oled`, `ui_ssd1306`), and `main/hal/` (`hal_controls`, `hal_led`); removed unused `minimp3.h` (`-1,865` lines).
 - **Core 1 Lock-Free VU & Mixer Fast-Path (P1/P4):** Deduplicated Core 1 `s24`/`s16` DSP loops, made VU telemetry 100% lock-free with C11 `_Atomic`, and added a precomputed `mixer_rt_t.identity` fast-path bypass.
-- **Android `ToneTab` Modularization (A1):** Split `ToneTab.kt` into focused card composables under `ui/screens/tone/`.
+- **WebHID & Android Client Architecture (W1/A1/C2):** Extracted `useAscendanceDevice` hook from `App.jsx`, split Android `ToneTab.kt` into modular cards plus `HidStateReducer` & `PresetImportExportUseCase`, and bumped both WebHID (`package.json`) and Android (`versionCode = 5`, `versionName = "0.5.0"`) to `0.5.0`.
+- **Documentation Pruning & `v0.5.0` Sync:** Removed completed root planning trackers (`TODO_*.md`), obsolete `future_enhancements.md`, and unimplemented research specs (Wi-Fi/SDMMC/Dual-MCU), and synced all remaining documentation to `v0.5.0`.
 
 ## [v0.4.2] — 2026-11-26
 

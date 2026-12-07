@@ -11,7 +11,7 @@
 
 ## 1. Documentation Organization & Taxonomy
 
-To ensure rapid navigation for embedded engineers, system architects, and autonomous AI agents, the documentation is organized into six structured tiers:
+To ensure rapid navigation for embedded engineers, system architects, and autonomous AI agents, the documentation is organized into four active tiers:
 
 ```
                                   DOCUMENTATION PORTAL
@@ -22,17 +22,11 @@ To ensure rapid navigation for embedded engineers, system architects, and autono
  │ TIER 2: ACTIVE SUBSYSTEM DEEP-DIVE GUIDES                                              │
  │ • USB DAC & WebHID Stack   • Parametric EQ Engine   • UI & OLED Display  • Arbiter     │
  ├────────────────────────────────────────────────────────────────────────────────────────┤
- │ TIER 3: ENGINEERING TOOLS, DIAGNOSTICS & CLIENT APPS                                   │
- │ • Master AI Reference      • Troubleshooting & RCA  • WebHID PWA   • Android Companion │
+ │ TIER 3: ENGINEERING TOOLS, ARCHITECTURE & CLIENT APPS                                  │
+ │ • System Architecture  • Master AI Reference  • Troubleshooting  • WebHID & Android    │
  ├────────────────────────────────────────────────────────────────────────────────────────┤
- │ TIER 4: PLANNED v0.2.0 ROADMAP & ARCHITECTURAL BLUEPRINTS                              │
- │ • Studio DSP (Limiter/Loudness/FIR) • 8-Slot NVS v3 • OLED Curve/VU • USB Sleep/Mute  │
- ├────────────────────────────────────────────────────────────────────────────────────────┤
- │ TIER 5: MODULAR PER-FUNCTION SPECIFICATIONS (docs/software_functions/)                 │
- │ • 01: Audio Pipeline / I2S • 03: Parametric EQ DSP  • 04: USB Audio / HID • 06: UI/Ctl │
- ├────────────────────────────────────────────────────────────────────────────────────────┤
- │ TIER 6: AUXILIARY & HISTORICAL ARCHITECTURAL RESEARCH                                  │
- │ • Dual-MCU Distributed Hub • MicroSD Local Player   • Wi-Fi & Networking • System Arch │
+ │ TIER 4: MODULAR PER-FUNCTION SPECIFICATIONS & PROTOCOL VECTORS                         │
+ │ • 01: Audio / I2S • 03: PEQ DSP • 04: USB / HID • 06: UI / Controls • 07: Arbiter      │
  └────────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -41,12 +35,12 @@ To ensure rapid navigation for embedded engineers, system architects, and autono
 ## 2. Master Documentation Directory
 
 ### Tier 1: Core System & Active Firmware Implementation
-*Definitive technical specifications for the code compiled, flashed, and operating on hardware today.*
+*Definitive technical specifications for the `v0.5.0` code compiled, flashed, and operating on hardware today.*
 
 | Document | Primary Focus | Key Subsystems & Topics Covered |
 | :--- | :--- | :--- |
-| **[Current Firmware Implementation](firmware/current_firmware_implementation.md)** | **Definitive Production Record** | Verified operational state: UAC 1.0 + WebHID composite device (`303A:4002`), Dual-Mono 1-to-10 band PEQ, Matrix/Crossfeed, SSD1306 OLED, PCNT rotary encoder, 32-bit I2S0 DMA pipeline, NVS v2, and flash commands. |
-| **[Software Architecture](firmware/software.md)** | **Software Architecture & HAL** | Modular C subsystems, ESP-IDF v6.1 `driver/i2s_std.h`, FreeRTOS dual-core task layout (Core 0 control vs Core 1 audio), memory model, and developer invariants. |
+| **[Current Firmware Implementation](firmware/current_firmware_implementation.md)** | **Definitive Production Record** | Verified `v0.5.0` operational state: Asynchronous UAC 1.0 (`44.1 / 48.0 kHz`, 24-bit) + WebHID composite device (`303A:4002`), Dual-Mono 1–10 band PEQ with double-precision sub-bass (`< 120 Hz`) & `esp-dsp` PIE SIMD, Dynamic Bass, 4-level BS2B Crossfeed, DAC Output Trim (`0/-6/-12/-18 dB`), 32-band 1024-pt FFT OLED view, 8-slot NVS v3 + `dsp_pro_v1`, and flash commands. |
+| **[Software Architecture](firmware/software.md)** | **Software Architecture & HAL** | Modular `main/{audio,dsp,usb,ui,hal}/` C subsystems, ESP-IDF v6.1 `driver/i2s_std.h`, FreeRTOS dual-core task layout (Core 0 control/FFT vs Core 1 hard real-time audio), memory model, and developer invariants. |
 | **[Hardware & Wiring Guide](hardware/hardware.md)** | **Electrical & Physical Assembly** | Complete Bill of Materials (BOM), **100% Through-Hole recommendations**, YD-ESP32-S3 physical header pinouts, 5V power routing (`IN-OUT` jumper), DAC solder jumpers, and star-grounding rules. |
 | **[Hardware Schematics Guide](hardware/schematics.md)** | **Circuit Schematics & Verification** | Netlists, CLC Pi-filter calculations, pre-assembly sign-off checklists, and verified vector schematics: [`DSP+DAC+SCREEN.svg`](schematics/DSP+DAC+SCREEN.svg) (Rev 1.1, Production), [`DSP+DAC.svg`](schematics/DSP+DAC.svg) (Rev 1.3), and [`DSP+DAC+LOCAL.svg`](schematics/DSP+DAC+LOCAL.svg) (Rev 1.2). |
 
@@ -57,58 +51,36 @@ To ensure rapid navigation for embedded engineers, system architects, and autono
 
 | Document | Primary Focus | Key Subsystems & Topics Covered |
 | :--- | :--- | :--- |
-| **[USB Audio Class (UAC) DAC Guide](guides/usb_dac_guide.md)** | **USB Audio & HID Stack** | Native USB OTG (GPIO 19/20), TinyUSB UAC 1.0 tri-rate 24-bit isochronous streaming (`44.1 / 48.0 / 96.0 kHz`), host volume/mute synchronization, 64-byte raw WebHID protocol, and Android `UsbManager` HID-only coexistence. |
-| **[Parametric Equalizer (PEQ) DSP Guide](guides/parametric_eq_guide.md)** | **DSP Audio Engine** | Robert Bristow-Johnson (RBJ) Audio EQ Cookbook biquad mathematics, 1-to-10 dynamic band scaling, 15 ms click-free crossfade, pre-gain headroom, saturation clamping, and NVS flash persistence. |
-| **[User Interface, Display & Controls](guides/ui_and_controls_guide.md)** | **Physical UI & Visualizer** | SSD1306 128x64 OLED graphics driver (I2C 400 kHz @ `0x3C`), 3 operating modes (Playback HUD, Main Menu, and On-Device Digit-by-Digit PEQ Editor), hardware PCNT rotary decoding (GPIO 15/16), WS2812B aRGB RMT loudness/mute LED, and debounced dual navigation buttons. |
+| **[USB Audio Class (UAC) DAC Guide](guides/usb_dac_guide.md)** | **USB Audio & HID Stack** | Native USB OTG (GPIO 19/20), TinyUSB Asynchronous UAC 1.0 dual-rate 24-bit isochronous streaming (`44.1 / 48.0 kHz`, `294 B` max packet fitting ESP32-S3's `1,024 B` DWC2 FIFO), I2S-DMA-coupled 10.14 PI+EMA feedback, 64-byte raw WebHID protocol (`0x01..0x0F`, `0x13`, `0x14`), and Android `UsbManager` HID-only coexistence. |
+| **[Parametric Equalizer (PEQ) DSP Guide](guides/parametric_eq_guide.md)** | **DSP Audio Engine** | RBJ biquad math, double-precision sub-bass (`< 120 Hz`) + band-major `esp-dsp` PIE SIMD, 1–10 band scaling, Auto-Preamp Headroom Guard, Dynamic Bass, 4-level BS2B Crossfeed, 18 Hz Subsonic, 24-bit TPDF Dither, DAC Output Trim, 15 ms click-free crossfade, and NVS v3 flash persistence. |
+| **[User Interface, Display & Controls](guides/ui_and_controls_guide.md)** | **Physical UI & Visualizer** | SSD1306 128×64 OLED graphics driver (I2C 400 kHz @ `0x3C`/`0x3D`), 5 cycleable OLED Screen Views (`Classic`, `EQ Curve`, `VU Meters`, `Split`, `32-Band FFT Spectrum`), 18-item Main Menu, On-Device PEQ Editor, hardware PCNT rotary decoding (GPIO 15/16), WS2812B RMT LED, and dual navigation buttons. |
 | **[Audio Switching & Handover Guide](guides/mode_switching_guide.md)** | **Source Arbiter & Muting** | Central audio source arbiter, 4-phase zero-pop hardware muting protocol (`GPIO 7: XMT`), diagnostic tone arpeggio generator, and continuous frequency sweep. |
 
 ---
 
-### Tier 3: Engineering Tools, Diagnostics & AI Reference
-*Development manuals, automated diagnostic workflows, and client applications.*
+### Tier 3: Architecture, Engineering Tools & Client Apps
+*System trade-offs, autonomous AI references, diagnostic post-mortems, and client applications.*
 
 | Document | Primary Focus | Key Subsystems & Topics Covered |
 | :--- | :--- | :--- |
-| **[Master Agentic AI Developer Reference](reference/agentic_ai_reference.md)** | **Autonomous AI Developer Manual** | The 10 Golden Invariants (`v0.2.0`), master pinout definitions, FreeRTOS task matrix, automated diagnostic triage tree, and links to local workspace [`AGENTS.md`](../AGENTS.md) & [`.agents/skills/`](../.agents/skills/). |
-| **[Troubleshooting & Root Cause Analysis](guides/troubleshooting.md)** | **Post-Mortems & Preventative Eng** | Deep-dive post-mortems: eliminating 1 kHz USB frame buzz, star-grounding architecture, subnormal float DSP slowdowns, Core 1 cache panics during NVS commits, and brownout resets. |
-| **[WebHID Live Tuner Application](../tools/webhid_tuner/)** | **Driverless React + Vite PWA** | Modular Chromium browser interactive client (`src/` compiled via `npm run build` into single-file `dist/index.html`): HTML5 Canvas magnitude/phase/GD curve visualizer, Dual-Mono L/R, Channel Matrix & Headphone Crossfeed, Equalizer APO import/export, FIR Impulse Filter, and live preview tuning. |
-| **[Android Companion Application](../tools/android_companion/)** | **Native Mobile USB App** | Kotlin + Jetpack Compose Android app claiming control interface #2 without interrupting OS audio; pinch-to-Q Canvas, Offline Preview Mode, DAC Presets (1–8), and local phone profile library. |
+| **[System Architecture & Overview](reference/architecture.md)** | **High-Level Design & Trade-offs** | System dataflow, DSP boundaries, dual-core workload distribution, and technical comparison of USB UAC vs wireless/local transports. |
+| **[Master Agentic AI Developer Reference](reference/agentic_ai_reference.md)** | **Autonomous AI Developer Manual** | The 10 Golden Invariants (`v0.5.0`), master pinout definitions, FreeRTOS task matrix, automated diagnostic triage tree, and links to local workspace [`AGENTS.md`](../AGENTS.md) & [`.agents/skills/`](../.agents/skills/). |
+| **[Troubleshooting & Root Cause Analysis](guides/troubleshooting.md)** | **Post-Mortems & Preventative Eng** | Deep-dive post-mortems: eliminating 1 kHz USB frame buzz, star-grounding architecture, subnormal float DSP slowdowns, Core 1 cache panics during NVS commits, DWC2 FIFO limits, and brownout resets. |
+| **[WebHID Live Tuner Application](../tools/webhid_tuner/)** | **Driverless React + Vite PWA (`v0.5.0`)** | Modular Chromium browser interactive client (`src/` compiled via `npm run build` into single-file `dist/index.html`): HTML5 Canvas magnitude/phase/GD visualizer, Dual-Mono L/R, AutoEQ Quick-Import, Channel Matrix & 4-level BS2B Crossfeed, Bass Enhancer / Dynamic Bass / Exciter, FIR Impulse Filter, and DAC Output Trim. |
+| **[Android Companion Application](../tools/android_companion/)** | **Native Mobile USB App (`v0.5.0`)** | Kotlin + Jetpack Compose Android app claiming control interface #2 without interrupting OS audio; pinch-to-Q Canvas, AutoEQ Quick-Import, Offline Preview Mode, DAC Presets (1–8), DAC Output Trim, and local phone profile library. |
 
 ---
 
-### Tier 4: Future Enhancements & Architectural Roadmap
-*Completed `v0.1.0` & `v0.2.0` features alongside future architectural blueprints.*
-
-| Document | Primary Focus | Key Subsystems & Topics Covered |
-| :--- | :--- | :--- |
-| **[Future Enhancements Roadmap](firmware/future_enhancements.md)** | **`v0.2.0` Tracker & Future Ideas** | **Dynamics & FIR (`v0.2.0`):** True-Peak Limiter, Equal Loudness (ISO 226), FIR Impulse Filter (`256/128` taps), **8 DAC Presets (`Slot 1`–`Slot 8`)**; **Display & Power (`v0.2.0`):** Cycleable OLED Screen Views (`Classic`, `EQ Curve`, `VU Meters`, `Split`), Menu A/B + Crossfeed, I2C Hot-Plug, OLED Auto-Dim & Sleep, USB Suspend low-power sleep, and Auto-Mute on Silence. |
-
----
-
-### Tier 5: Modular Per-Function Specifications (`docs/software_functions/`)
-*Exact C99 function signatures, FreeRTOS task models, stack budgets, and production code blocks.*
+### Tier 4: Modular Per-Function Specifications & Protocol Vectors
+*Exact C99 function signatures, FreeRTOS task models, stack budgets, and cross-platform HID golden test vectors.*
 
 * **[Software Functions Overview & AI Manual](software_functions/README.md):** Function directory, master task matrix, and AI prompting schema.
-* **[01. Audio Pipeline & Master I2S Driver](software_functions/01_audio_pipeline_i2s.md):** Standard Philips I2S0, DMA buffers, hardware soft mute, startup chime.
-* **[03. Parametric Equalizer (PEQ) DSP Engine](software_functions/03_parametric_eq_dsp.md):** Biquad kernels, crossfader, saturation clamping, NVS presets.
-* **[04. USB Audio Class 1.0 & WebHID Subsystem](software_functions/04_usb_audio_webhid.md):** TinyUSB composite stack, UAC 1.0 callbacks, 64-byte HID packets.
-* **[06. UI Display & Hardware Controls](software_functions/06_ui_display_controls.md):** SSD1306 framebuffer renderer, PCNT rotary encoder, debounced buttons.
+* **[01. Audio Pipeline & Master I2S Driver](software_functions/01_audio_pipeline_i2s.md):** Standard Philips I2S0, DMA buffers, hardware soft mute, debug-gated startup chime.
+* **[03. Parametric Equalizer (PEQ) DSP Engine](software_functions/03_parametric_eq_dsp.md):** Double-precision sub-bass & PIE SIMD biquad kernels, Dynamic Bass, BS2B, harmonics, crossfader, TPDF dither, saturation clamping, NVS v3 presets.
+* **[04. USB Audio Class 1.0 & WebHID Subsystem](software_functions/04_usb_audio_webhid.md):** TinyUSB composite stack, Asynchronous UAC 1.0 (`44.1 / 48 kHz`) + SPSC ring buffer, 64-byte HID packets (`0x01..0x0F`, `0x13`, `0x14`).
+* **[06. UI Display & Hardware Controls](software_functions/06_ui_display_controls.md):** SSD1306 framebuffer renderer (5 views incl. 32-band FFT), 18-item menu, PCNT rotary encoder, debounced buttons.
 * **[07. Audio Source Arbiter & Zero-Pop Protocol](software_functions/07_audio_source_arbiter.md):** 4-Phase zero-pop muting, source state machine, tone/sweep generators.
-
----
-
-### Tier 6: Auxiliary & Historical Architectural Research
-*Architectural research, exploratory modules, and historical networking specifications.*
-
-| Document | Primary Focus | Context & Relationship to Production |
-| :--- | :--- | :--- |
-| **[System Architecture & Overview](reference/architecture.md)** | **High-Level Design & Trade-offs** | System dataflow, DSP boundaries, dual-core workload distribution, and technical comparison (USB UAC vs Wi-Fi vs Bluetooth Classic). |
-| **[Dual-MCU Distributed Architecture](research/dual_esp32_architecture.md)** | **Co-Processor Hub Research** | Architectural study on offloading Bluetooth Classic A2DP audio sink, Wi-Fi, and SDMMC storage to an auxiliary ESP32 co-processor while keeping ESP32-S3 dedicated to pure DSP/DAC. |
-| **[MicroSD (SDMMC) Local Player Guide](research/sdmmc_player_guide.md)** | **Local Storage Player Design** | Hardware SDMMC Host (1-bit / 4-bit) configuration, FATFS integration, 128 KB PSRAM ringbuffer, and multi-format decoding (`dr_flac`, `dr_wav`, `minimp3`). |
-| **[Wi-Fi & Networking Guide](research/wifi_and_networking.md)** | **Network Audio Architecture** | Wi-Fi 4/6 interoperability, disabling modem sleep (`WIFI_PS_NONE`), WPA2/WPA3 PMF auto-negotiation, active AP scanning, and HTTP audio streaming engine. |
-| **[02. Wi-Fi & HTTP Streamer Specification](software_functions/02_wifi_and_http_streamer.md)** | **Network Function Reference** | Function-level implementation specifications for Wi-Fi station setup and HTTP stream chunking. |
-| **[05. MicroSD Local Player Specification](software_functions/05_sdmmc_local_player.md)** | **Storage Function Reference** | Function-level implementation specifications for SDMMC host and FATFS file streaming. |
-| **[08. Dual-MCU Bridge Protocol Specification](software_functions/08_dual_mcu_bridge.md)** | **Inter-Chip Bridge Reference** | High-speed UART and slave I2S bridge specifications for dual-MCU setups. |
+* **[Shared HID Protocol Golden Vectors](protocol/hid_vectors.json):** Cross-platform JSON test vectors validating `0xFD`, `0x0F`, `0x0E`, and packet encoding parity between WebHID (`Vitest`) and Android (`JUnit`).
 
 ---
 

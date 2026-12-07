@@ -233,7 +233,7 @@ typedef struct __attribute__((packed)) {
 ```
 
 #### `WEBHID_CMD_SET_HARMONICS` (`0x0E`) & `0xFD` Telemetry Extension
-`WEBHID_CMD_SET_HARMONICS` (`0x0E`) updates the global **Psychoacoustic Bass Enhancer** and **Tube/Tape/Air Harmonic Exciter** in volatile RAM with a `15 ms` click-free wet/dry crossfade (persisted only on explicit save under global NVS key `"harm_cfg_v1"`, struct `peq_harm_nvs_v1_t`, with CRC32 + `memcmp` delta verification). Signal processing runs on Core 1 after PEQ/Loudness and FIR filtering (and before the 2×2 Matrix, Volume, Lookahead Limiter, and 24-bit clamp) using precomputed 4096-point `float32` PSRAM LUTs (`MALLOC_CAP_SPIRAM`, with static internal DIRAM filter/oversampling states) and `2×` polyphase half-band oversampling at `<= 48 kHz` (`1×` at `96 kHz`); engaging `ab_bypass == true` (`0x08`) smoothly crossfades both harmonic stages to dry bypass over `15 ms`. Upon receiving `0x0E`, the firmware clamps inputs and broadcasts an updated `0xFD` (`WEBHID_REPORT_SUB_EXT_STATE`) report.
+`WEBHID_CMD_SET_HARMONICS` (`0x0E`) updates the global **Psychoacoustic Bass Enhancer** and **Tube/Tape/Air Harmonic Exciter** in volatile RAM with a `15 ms` click-free wet/dry crossfade (persisted only on explicit save under global NVS key `"harm_cfg_v1"`, struct `peq_harm_nvs_v1_t`, with CRC32 + `memcmp` delta verification). Signal processing runs on Core 1 after PEQ/Loudness and FIR filtering (and before the 2×2 Matrix, Volume/Output Trim, Lookahead Limiter, and 24-bit clamp) using precomputed 4096-point `float32` PSRAM LUTs (`MALLOC_CAP_SPIRAM`, with static internal DIRAM filter/oversampling states) and `2×` polyphase half-band oversampling at `44.1 / 48.0 kHz`; engaging `ab_bypass == true` (`0x08`) smoothly crossfades Dynamic Bass and both harmonic stages to dry bypass over `15 ms`. Upon receiving `0x0E`, the firmware clamps inputs and broadcasts an updated `0xFD` (`WEBHID_REPORT_SUB_EXT_STATE`) report.
 
 | Byte Offset | `webhid_peq_packet_t` Member | `0x0E` Command Field | Valid Range / Encoding |
 | :---: | :--- | :--- | :--- |
@@ -454,11 +454,6 @@ Future AI agents tasked with maintaining or extending this USB DAC stack should 
 
 ---
 
-## 7. Future Enhancements & Architectural Roadmap
+## 7. Cross-Platform Protocol Parity & Golden Test Vectors
 
-For the detailed mathematical formulations, descriptor configurations, and implementation plans for upcoming capabilities, refer to:
-* **[Future Enhancements & Architectural Roadmap](../firmware/future_enhancements.md)**
-  * **DSP:** Extended biquads (HPF, LPF, Notch, BPF), 24-bit/96kHz pipeline, 44.1k/48k dual-rate, dual-mono L/R PEQ, A/B toggle.
-  * **Hardware & OLED:** Live mini response curve graph on SSD1306, stereo VU peak meters, rotary encoder menu.
-  * **Tooling:** AutoEQ / Equalizer APO file import/export, PWA offline app.
-  * **Power:** USB Suspend sleep mode and 10s zero-signal auto soft-mute.
+Every 64-byte `0x4551` HID command (`0x01..0x0F`, `0x13`, `0x14`) and `0xFD`/`0xFE` report layout is verified across the React WebHID Tuner (`Vitest`) and Android Companion (`JUnit`) using shared golden test vectors in **[`docs/protocol/hid_vectors.json`](../protocol/hid_vectors.json)**.

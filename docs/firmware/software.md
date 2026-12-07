@@ -64,27 +64,26 @@ The codebase is structured into modular, decoupled C subsystems in [`main/`](../
 ├── sdkconfig.defaults                     # Platform, Flash (16MB), and Octal PSRAM configurations
 ├── docs/                                  # Complete technical specifications & schematics
 │   ├── firmware/
-│   │   ├── current_firmware_implementation.md # Exhaustive firmware technical record
-│   │   ├── future_enhancements.md         # Roadmap (Matrix Mixer, 24-bit, OLED curves, PWA)
+│   │   ├── current_firmware_implementation.md # Exhaustive v0.5.0 firmware technical record
 │   │   └── software.md                    # (This document) Software architecture & HAL reference
 │   ├── hardware/hardware.md               # Electrical pinouts, schematics & jumper configurations
 │   ├── guides/parametric_eq_guide.md      # DSP biquad mathematics & filter design manual
 │   ├── guides/usb_dac_guide.md            # USB UAC 1.0 + WebHID stack architecture
+│   ├── protocol/hid_vectors.json          # Cross-platform WebHID/Android golden test vectors
 │   └── software_functions/                # Modular subsystem function manuals
 ├── main/
 │   ├── CMakeLists.txt                     # Component registration & TinyUSB compile definitions
-│   ├── idf_component.yml                  # ESP Component Manager dependencies (`espressif/esp_tinyusb`)
-│   ├── Kconfig.projbuild                  # Menuconfig schema (pins, buffer sizes, debug flags)
+│   ├── idf_component.yml                  # ESP Component Manager dependencies (`espressif/esp_tinyusb`, `espressif/esp-dsp`)
+│   ├── Kconfig.projbuild                  # Menuconfig schema (pins, buffer sizes, startup chime gate)
 │   ├── board_pins.h                       # Centralized master hardware pinout definitions
-│   ├── main.c                            # Entry point (`app_main`), task orchestration & loops
-│   ├── audio/audio_i2s.c / .h              # Master I2S0 DMA driver, soft-mute & startup chime
-│   ├── audio/audio_arbiter.c / .h        # 4-Phase zero-pop source switcher (USB DAC/Tone/Sweep)
-│   ├── hal/hal_controls.c / .h                    # Hardware PCNT rotary encoder & debounced button handlers
-│   ├── ui/ui_oled.c / .h                # SSD1306 128x64 OLED driver (I2C 400kHz, non-blocking)
-│   ├── dsp/dsp_core.c / .h                     # 1-to-10 band PEQ DSP engine, RBJ biquads & crossfader
-│   ├── hal/hal_led.c / .h               # WS2812B aRGB LED volume loudness driver (RMT 800kHz)
-│   ├── usb/usb_hid.c / .h                  # TinyUSB composite UAC 1.0 + WebHID stack & callbacks
-│   └── minimp3.h                          # Public-domain zero-dependency MP3 decoder (research)
+│   ├── main.c                             # Entry point (`app_main`), task orchestration & loops
+│   ├── audio/audio_i2s.c / .h             # Master I2S0 DMA driver, soft-mute, log/quad volume & chime
+│   ├── audio/audio_arbiter.c / .h         # 4-Phase zero-pop source switcher (USB DAC/Tone/Sweep)
+│   ├── dsp/dsp_core.c / dsp_biquad.c / dsp_harmonics.c / dsp_mixer_fir.c / dsp_nvs.c
+│   ├── usb/usb_uac.c / usb_hid.c / .h     # Asynchronous UAC 1.0 SPSC + 64-byte HID (`0x01..0x0F`, `0x13`, `0x14`)
+│   ├── ui/ui_oled.c / ui_ssd1306.c / .h   # SSD1306 128×64 OLED (5 views incl. 32-band FFT, 18-item menu)
+│   ├── hal/hal_controls.c / .h            # Hardware PCNT rotary encoder & debounced button handlers
+│   ├── hal/hal_led.c / .h                 # WS2812B aRGB LED volume loudness driver (RMT 800kHz)
 └── tools/
     └── webhid_tuner/
         └── index.html                     # Driverless WebHID live GUI client (HTML5 Canvas)
@@ -127,7 +126,7 @@ Operating over Native USB Full-Speed (12.0 Mbps) on GPIO 19 (`D-`) and GPIO 20 (
 * **Interface 1 (Audio Streaming):** Isochronous OUT endpoint (`0x01`, `294` max bytes fitting ESP32-S3's `1,024`-byte DWC2 hardware FIFO, 1 ms polling, `16,384`-byte TinyUSB SW FIFO) delivering **24-bit PCM** at **44.1 kHz or 48.0 kHz**.
 * **Interface 2 (Vendor WebHID):** Interrupt endpoints (`EP 0x02 OUT`, `EP 0x82 IN`, 64 bytes) for bidirectional communication with the WebHID browser tuner and Android Companion app (Dual-Mono L/R PEQ, A/B Toggle, 2×2 Matrix/Crossfeed, Dynamics, FIR Impulse Filter, Bass Enhancer & Harmonic Exciter via `0x0E`, and `0xFD` `reserved[20..27]` / Sample Rate Telemetry).
 
-### 2.3 Hardware Pulse Counter (PCNT) Driver ([`main/hal/hal_hal/hal_controls.c`](../../main/hal/hal_hal/hal_controls.c))
+### 2.3 Hardware Pulse Counter (PCNT) Driver ([`main/hal/hal_controls.c`](../../main/hal/hal_controls.c))
 Quadrature decoding of the EC11 rotary encoder uses the ESP32-S3 dedicated hardware PCNT peripheral:
 * **Glitch Filter:** Hardware filter suppresses contact bounce under $1{,}000\text{ ns}$.
 * **Offloaded Decoding:** Core 0/1 CPUs are not interrupted on rotary state transitions; pulses accumulate in hardware counter registers and are polled efficiently at 50 Hz (`20 ms` period).
@@ -201,15 +200,15 @@ To eliminate clicks, pops, or zipper noise when dragging sliders or switching pr
 * **PSRAM Waveshaper LUTs (`peq_dsp_init()`):** Allocates four `4096`-point `float32` interpolated waveshaper LUTs once in Octal PSRAM (`heap_caps_malloc(..., MALLOC_CAP_SPIRAM)` with standard `malloc()` fallback):
   - **Bass Enhancer (`2f + 3f`):** Asymmetric soft missing-fundamental harmonic generator, band-limited via Butterworth pre/post LPFs (`50..150 Hz` cutoff, `0..100%` amount) and a `20 Hz` DC blocker.
   - **Harmonic Exciter (`PEQ_EXCITER_TUBE = 0`, `PEQ_EXCITER_TAPE = 1`, `PEQ_EXCITER_AIR = 2`):** Sidechain Butterworth HPF (`1500..8000 Hz` cutoff, `0..100%` amount) feeding `Tube Warmth`, `Tape Saturation`, or `Air Sheen` LUTs + DC blocker.
-* **Static DIRAM State & Sample-Rate Adaptive Oversampling:** Crossover biquads, DC blockers, and `2×` polyphase half-band allpass oversampling states (`hb_os2x_state_t`, 13th-order elliptic $>94\text{ dB}$ stopband) reside strictly in static internal DIRAM with zero heap allocation in the audio path and subnormal flushing (`< 1e-15f`). Runs `2×` oversampling at `<= 48 kHz` (`44.1 / 48 kHz`) and `1×` direct LUT lookup at `96 kHz`.
-* **Click-Free Crossfade & A/B Bypass:** Core 0 stages parameter updates (`peq_dsp_set_harmonics_cfg()`) under `portMUX_TYPE` (`s_peq_lock`) and Core 1 crossfades wet/dry over `15 ms`; `ab_bypass == true` (`0x08`) fades harmonics to dry bypass over `15 ms`.
+* **Static DIRAM State & `2×` Polyphase Oversampling:** Crossover biquads, DC blockers, and `2×` polyphase half-band allpass oversampling states (`hb_os2x_state_t`, 13th-order elliptic $>94\text{ dB}$ stopband) reside strictly in static internal DIRAM with zero heap allocation in the audio path and subnormal flushing (`< 1e-15f`). Runs `2×` oversampling across both supported rates (`44.1 / 48.0 kHz`).
+* **Click-Free Crossfade & A/B Bypass:** Core 0 stages parameter updates (`peq_dsp_set_harmonics_cfg()`) under `portMUX_TYPE` (`s_peq_lock`) and Core 1 crossfades wet/dry over `15 ms`; `ab_bypass == true` (`0x08`) fades Dynamic Bass and both harmonic stages to dry bypass over `15 ms`.
 
-### 3.6 8 Editable DAC Presets (`NVS v3`), Dynamics & Global `harm_cfg_v1`
+### 3.6 8 Editable DAC Presets (`NVS v3`), Dynamics & Global `harm_cfg_v1` / `dsp_pro_v1`
 All hardcoded factory presets (`Flat`, `Bass Boost`, `Harman`) have been removed in `v0.2.0`. Instead, `peq_dsp_init()` provisions **8 independently editable, custom-named NVS v3 preset slots (`Slot 0..7`)** (`"Slot 1"`..`"Slot 8"` seeded to Reference Flat on clean boot, with one-way migration from `v0.1.0` `user_cfg_v2` / V1 into `Slot 0`).
 
 * **Per-Slot NVS Keys:** `peq_slot_0`..`peq_slot_7` storing `linked_stereo`, Left/Right profiles, and CRC32.
-* **Global Meta, FIR & Harmonics Keys:** `nvs_meta_v3` stores `active_slot`, True-Peak Limiter enable, Equal Loudness (ISO 226) mode (`Off / Mild / Full`), OLED Screen View, `auto_mute_sec`, `oled_dim_sec`, FIR enable, and `peq_mixer_config_t`; `fir_taps_l`/`fir_taps_r` store up to 256 float32 impulse taps per channel (`128` active max at `96 kHz`); global key `"harm_cfg_v1"` (`peq_harm_nvs_v1_t`) stores Bass Enhancer & Harmonic Exciter configuration with CRC32 + `memcmp` delta verification.
-* **Zero Flash Wear During Tuning:** Live WebHID (`0x0E`) / Android Companion **Preview Live** slider updates and OLED menu quick toggles modify SRAM only. Explicit commits (`WEBHID_CMD_SAVE_TO_PRESET` `0x05`, `peq_dsp_save_user_profile_nvs()`, or long-press Save) check `memcmp()` before writing flash.
+* **Global Meta, FIR, Harmonics & DSP Pro Keys:** `nvs_meta_v3` stores `active_slot`, True-Peak Limiter enable, Equal Loudness (ISO 226) mode (`Off / Mild / Full`), OLED Screen View (`Classic / Curve / VU / Split / Spectrum`), `auto_mute_sec`, `oled_dim_sec`, FIR enable, and `peq_mixer_config_t`; `fir_taps_l`/`fir_taps_r` store up to 256 float32 impulse taps per channel (`44.1 / 48.0 kHz`); `"harm_cfg_v1"` (`peq_harm_nvs_v1_t`) stores Bass Enhancer & Harmonic Exciter config; `"dsp_pro_v1"` stores Dynamic Bass, 18 Hz Subsonic, 24-bit TPDF Dither, Auto-Preamp, Volume Taper, and DAC Output Trim (`0 / -6 / -12 / -18 dB`) with CRC32 + `memcmp` delta verification.
+* **Zero Flash Wear During Tuning:** Live WebHID (`0x0E` / `0x0F`) / Android Companion **Preview Live** slider updates and OLED menu quick toggles modify SRAM only. Explicit commits (`WEBHID_CMD_SAVE_TO_PRESET` `0x05`, `peq_dsp_save_user_profile_nvs()`, or long-press Save) check `memcmp()` before writing flash.
 
 ---
 
@@ -237,7 +236,7 @@ Implemented in [`main/audio/audio_arbiter.c`](../../main/audio/audio_arbiter.c),
 
 ## 5. User Controls & On-Device OLED UI
 
-Implemented in [`main/hal/hal_hal/hal_controls.c`](../../main/hal/hal_hal/hal_controls.c) and [`main/ui/ui_oled.c`](../../main/ui/ui_oled.c).
+Implemented in [`main/hal/hal_controls.c`](../../main/hal/hal_controls.c) and [`main/ui/ui_oled.c`](../../main/ui/ui_oled.c).
 
 ### 5.1 Physical Controls Interaction Matrix
 

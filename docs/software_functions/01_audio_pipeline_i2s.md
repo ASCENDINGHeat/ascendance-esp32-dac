@@ -113,7 +113,7 @@ esp_err_t i2s_output_init(int sample_rate)
 
 ### 2.2 `i2s_output_set_sample_rate`
 
-Dynamically reconfigures the master bit clock and word select clock frequencies when the audio stream sample rate changes (e.g., transitions between 44.1 kHz, 48 kHz, 96 kHz).
+Dynamically reconfigures the master bit clock and word select clock frequencies when the audio stream sample rate changes (e.g., transitions between 44.1 kHz and 48.0 kHz).
 
 ```c
 void i2s_output_set_sample_rate(int new_rate);
