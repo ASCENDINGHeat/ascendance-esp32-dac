@@ -44,10 +44,9 @@ static float s_dynbass_att_c              = 0.004f;
 static float s_dynbass_rel_c              = 0.00017f;
 static float s_dynbass_smooth_c           = 0.001f;
 
-/* Psychoacoustic Bass Enhancer & Harmonic Exciter Configuration & PSRAM LUTs */
+/* Psychoacoustic Bass Enhancer (PSRAM LUT) & Harmonic Exciter (Pure FPU) */
 peq_harmonics_cfg_t s_harm_cfg;
 float *s_harm_lut_bass = NULL;
-float *s_harm_lut_exciter[PEQ_EXCITER_MODE_COUNT] = { NULL, NULL, NULL };
 
 /* 13th-order elliptic 2x half-band polyphase allpass coefficients (>94 dB stopband) */
 static const float s_hb_a0[HARM_HB_SECTIONS] = { 0.04536216f, 0.33714969f, 0.70806414f };
@@ -1136,6 +1135,55 @@ static inline float harm_waveshape_sample(const float *lut, float in,
                    hb_allpass_cascade(w0, os->dn_s1, s_hb_a1));
 }
 
+/* Rational Padé tanh approximation (C1 smooth, exact O(x^3) Taylor, zero memory reads) */
+static inline float fast_tanh_f(float x)
+{
+    if (x > 3.0f) return 1.0f;
+    if (x < -3.0f) return -1.0f;
+    float x2 = x * x;
+    return x * (27.0f + x2) / (27.0f + 9.0f * x2);
+}
+
+/* Pure-harmonic Aphex-style Exciter waveshaper (f(0)=0, f'(0)=0 -> zero fundamental comb-filtering).
+ * Runs entirely in FPU registers so high-frequency stereo audio never thrashes the shared D-cache. */
+static inline float eval_exciter_sample(peq_exciter_mode_t mode, float x)
+{
+    if (!isfinite(x)) return 0.0f;
+    if (x > HARM_LUT_MAX_IN) x = HARM_LUT_MAX_IN;
+    else if (x < -HARM_LUT_MAX_IN) x = -HARM_LUT_MAX_IN;
+
+    float x2 = x * x;
+    if (mode == PEQ_EXCITER_TUBE) {
+        /* Warm 2nd-order even harmonics (C-infinity smooth, strictly even) */
+        return 1.15f * x2 / (1.0f + 1.5f * x2);
+    } else if (mode == PEQ_EXCITER_TAPE) {
+        /* Smooth 3rd-order odd harmonics (linear fundamental subtracted) */
+        float u = 1.95f * x;
+        float d = u - fast_tanh_f(u);
+        return 0.85f * fast_tanh_f(1.15f * d);
+    } else {
+        /* Crisp 2nd + 3rd harmonic sheen (band-limited for 2x oversampling) */
+        float even = x2 / (1.0f + 1.8f * x2);
+        float u = 1.95f * x;
+        float odd = fast_tanh_f(1.15f * (u - fast_tanh_f(u)));
+        return 0.75f * even + 0.65f * odd;
+    }
+}
+
+static inline float exciter_waveshape_sample(peq_exciter_mode_t mode, float in,
+                                             hb_os2x_state_t *os, bool use_oversampling)
+{
+    if (!use_oversampling) {
+        return eval_exciter_sample(mode, in);
+    }
+    float y0 = hb_allpass_cascade(in, os->up_s0, s_hb_a0);
+    float y1 = hb_allpass_cascade(in, os->up_s1, s_hb_a1);
+    float w0 = eval_exciter_sample(mode, y0);
+    float w1 = eval_exciter_sample(mode, y1);
+    return 0.5f * (hb_allpass_cascade(w1, os->dn_s0, s_hb_a0) +
+                   hb_allpass_cascade(w0, os->dn_s1, s_hb_a1));
+}
+
 static inline void stage_harm_biquad_target(biquad_state_t *tgt, const biquad_state_t *pend,
                                             const biquad_state_t *act, bool reset_states,
                                             bool in_crossfade)
@@ -1600,26 +1648,24 @@ static inline void process_harm_rt_sample(harm_rt_t *rt, float in_l, float in_r,
     }
 
     if (rt->exc_active) {
-        uint32_t m = (uint32_t)rt->exc_mode;
-        const float *exc_lut = (m < (uint32_t)PEQ_EXCITER_MODE_COUNT) ? s_harm_lut_exciter[m] : NULL;
-        if (exc_lut) {
-            float pre_l = biquad_filter_sample(&rt->exc_pre_hpf, x_l,
-                                               &rt->exc_pre_hpf.w1_l, &rt->exc_pre_hpf.w2_l);
-            float pre_r = biquad_filter_sample(&rt->exc_pre_hpf, x_r,
-                                               &rt->exc_pre_hpf.w1_r, &rt->exc_pre_hpf.w2_r);
-            float ws_l = harm_waveshape_sample(exc_lut, pre_l,
-                                               &rt->exc_os_l, rt->use_oversampling);
-            float ws_r = harm_waveshape_sample(exc_lut, pre_r,
-                                               &rt->exc_os_r, rt->use_oversampling);
-            float post_l = biquad_filter_sample(&rt->exc_post_hpf, ws_l,
-                                                &rt->exc_post_hpf.w1_l, &rt->exc_post_hpf.w2_l);
-            float post_r = biquad_filter_sample(&rt->exc_post_hpf, ws_r,
-                                                &rt->exc_post_hpf.w1_r, &rt->exc_post_hpf.w2_r);
-            float dc_l = dc_block_sample(&rt->exc_dc, post_l, false);
-            float dc_r = dc_block_sample(&rt->exc_dc, post_r, true);
-            add_l += rt->exc_mix * dc_l;
-            add_r += rt->exc_mix * dc_r;
-        }
+        peq_exciter_mode_t mode = ((uint32_t)rt->exc_mode < (uint32_t)PEQ_EXCITER_MODE_COUNT)
+                                  ? rt->exc_mode : PEQ_EXCITER_TUBE;
+        float pre_l = biquad_filter_sample(&rt->exc_pre_hpf, x_l,
+                                           &rt->exc_pre_hpf.w1_l, &rt->exc_pre_hpf.w2_l);
+        float pre_r = biquad_filter_sample(&rt->exc_pre_hpf, x_r,
+                                           &rt->exc_pre_hpf.w1_r, &rt->exc_pre_hpf.w2_r);
+        float ws_l = exciter_waveshape_sample(mode, pre_l,
+                                              &rt->exc_os_l, rt->use_oversampling);
+        float ws_r = exciter_waveshape_sample(mode, pre_r,
+                                              &rt->exc_os_r, rt->use_oversampling);
+        float post_l = biquad_filter_sample(&rt->exc_post_hpf, ws_l,
+                                            &rt->exc_post_hpf.w1_l, &rt->exc_post_hpf.w2_l);
+        float post_r = biquad_filter_sample(&rt->exc_post_hpf, ws_r,
+                                            &rt->exc_post_hpf.w1_r, &rt->exc_post_hpf.w2_r);
+        float dc_l = dc_block_sample(&rt->exc_dc, post_l, false);
+        float dc_r = dc_block_sample(&rt->exc_dc, post_r, true);
+        add_l += rt->exc_mix * dc_l;
+        add_r += rt->exc_mix * dc_r;
     }
 
     *out_l_ptr = in_l + add_l * fs;

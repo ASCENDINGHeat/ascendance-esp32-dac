@@ -98,32 +98,6 @@ void init_harmonics_luts_once(void)
             s_harm_lut_bass[2047] = 0.0f;
         }
     }
-
-    for (int m = 0; m < (int)PEQ_EXCITER_MODE_COUNT; m++) {
-        if (!s_harm_lut_exciter[m]) {
-            s_harm_lut_exciter[m] = alloc_harm_lut_once(HARM_LUT_SIZE);
-            if (s_harm_lut_exciter[m]) {
-                for (uint32_t i = 0; i < HARM_LUT_SIZE; i++) {
-                    float x = -HARM_LUT_MAX_IN + HARM_LUT_MAX_IN * ((float)i / 2047.0f);
-                    float y = 0.0f;
-                    if (m == (int)PEQ_EXCITER_TUBE) {
-                        float u = 2.5f * x;
-                        float asym = 0.40f * (u * u) / (1.0f + 0.35f * u * u);
-                        y = tanhf(u + asym) - 0.75f * tanhf(u);
-                    } else if (m == (int)PEQ_EXCITER_TAPE) {
-                        float u = 2.0f * x;
-                        y = tanhf(u) - 0.45f * tanhf(0.5f * u);
-                    } else {
-                        float u = 2.0f * x;
-                        float asym = 0.20f * (u * u) / (1.0f + 0.40f * u * u);
-                        y = 0.50f * tanhf(u + asym + 0.25f * tanhf(2.0f * u)) - 0.25f * tanhf(u);
-                    }
-                    s_harm_lut_exciter[m][i] = y;
-                }
-                s_harm_lut_exciter[m][2047] = 0.0f;
-            }
-        }
-    }
 }
 
 

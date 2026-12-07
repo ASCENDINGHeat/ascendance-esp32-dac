@@ -199,7 +199,6 @@ extern peq_dsp_pro_cfg_t   s_dsp_pro_cfg;
 
 extern peq_harmonics_cfg_t s_harm_cfg;
 extern float *s_harm_lut_bass;
-extern float *s_harm_lut_exciter[PEQ_EXCITER_MODE_COUNT];
 
 extern float    s_fir_upload_l[PEQ_FIR_MAX_TAPS_48K];
 extern float    s_fir_upload_r[PEQ_FIR_MAX_TAPS_48K];
