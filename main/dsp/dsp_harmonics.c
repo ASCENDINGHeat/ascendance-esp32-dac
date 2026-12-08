@@ -74,32 +74,6 @@ void compute_harm_rt(const peq_harmonics_cfg_t *cfg, int sample_rate,
     }
 }
 
-static float *alloc_harm_lut_once(size_t count)
-{
-    size_t bytes = count * sizeof(float);
-    float *ptr = (float *)heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM);
-    if (!ptr) {
-        ptr = (float *)malloc(bytes);
-    }
-    return ptr;
-}
-
-void init_harmonics_luts_once(void)
-{
-    if (!s_harm_lut_bass) {
-        s_harm_lut_bass = alloc_harm_lut_once(HARM_LUT_SIZE);
-        if (s_harm_lut_bass) {
-            for (uint32_t i = 0; i < HARM_LUT_SIZE; i++) {
-                float x = -HARM_LUT_MAX_IN + HARM_LUT_MAX_IN * ((float)i / 2047.0f);
-                float asym = (x * x) / (1.0f + fabsf(x));
-                float odd = x - tanhf(1.8f * x) / 1.8f;
-                s_harm_lut_bass[i] = tanhf(0.85f * asym + 1.15f * odd);
-            }
-            s_harm_lut_bass[2047] = 0.0f;
-        }
-    }
-}
-
 
 void peq_dsp_set_harmonics_cfg(const peq_harmonics_cfg_t *cfg)
 {

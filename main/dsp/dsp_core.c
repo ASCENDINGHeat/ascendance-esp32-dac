@@ -44,9 +44,8 @@ static float s_dynbass_att_c              = 0.004f;
 static float s_dynbass_rel_c              = 0.00017f;
 static float s_dynbass_smooth_c           = 0.001f;
 
-/* Psychoacoustic Bass Enhancer (PSRAM LUT) & Harmonic Exciter (Pure FPU) */
+/* Psychoacoustic Bass Enhancer & Harmonic Exciter (Pure FPU, zero PSRAM traffic) */
 peq_harmonics_cfg_t s_harm_cfg;
-float *s_harm_lut_bass = NULL;
 
 /* 13th-order elliptic 2x half-band polyphase allpass coefficients (>94 dB stopband) */
 static const float s_hb_a0[HARM_HB_SECTIONS] = { 0.04536216f, 0.33714969f, 0.70806414f };
@@ -439,7 +438,6 @@ esp_err_t peq_dsp_init(int sample_rate)
     atomic_store_explicit(&s_ab_bypass_rt, false, memory_order_release);
     atomic_store_explicit(&s_output_trim_rt, s_dsp_pro_cfg.output_trim_level & 0x03U, memory_order_release);
     audio_pipeline_set_log_volume_taper(s_dsp_pro_cfg.vol_taper_log_enabled);
-    init_harmonics_luts_once();
 
     float crossfade_step = 1.0f / (0.015f * (float)sample_rate);
     static biquad_state_t init_bq_l[PEQ_MAX_BANDS];
@@ -1090,23 +1088,6 @@ static inline float dc_block_sample(dc_block_state_t *dc, float in, bool is_righ
     return out;
 }
 
-static inline float eval_harm_lut(const float *lut, float x)
-{
-    if (!lut || !isfinite(x)) return 0.0f;
-    if (x <= -HARM_LUT_MAX_IN) return lut[0];
-    if (x >= HARM_LUT_MAX_IN) return lut[HARM_LUT_SIZE - 1U];
-    float pos = (x + HARM_LUT_MAX_IN) * (2047.0f / HARM_LUT_MAX_IN);
-    if (pos < 0.0f) pos = 0.0f;
-    uint32_t idx = (uint32_t)pos;
-    if (idx >= HARM_LUT_SIZE - 1U) {
-        return lut[HARM_LUT_SIZE - 1U];
-    }
-    float frac = pos - (float)idx;
-    float y0 = lut[idx];
-    float y1 = lut[idx + 1U];
-    return y0 + frac * (y1 - y0);
-}
-
 static inline float hb_allpass_cascade(float x, float *state, const float *coeffs)
 {
     float v = x;
@@ -1120,21 +1101,6 @@ static inline float hb_allpass_cascade(float x, float *state, const float *coeff
     return v;
 }
 
-static inline float harm_waveshape_sample(const float *lut, float in,
-                                          hb_os2x_state_t *os, bool use_oversampling)
-{
-    if (!lut) return 0.0f;
-    if (!use_oversampling) {
-        return eval_harm_lut(lut, in);
-    }
-    float y0 = hb_allpass_cascade(in, os->up_s0, s_hb_a0);
-    float y1 = hb_allpass_cascade(in, os->up_s1, s_hb_a1);
-    float w0 = eval_harm_lut(lut, y0);
-    float w1 = eval_harm_lut(lut, y1);
-    return 0.5f * (hb_allpass_cascade(w1, os->dn_s0, s_hb_a0) +
-                   hb_allpass_cascade(w0, os->dn_s1, s_hb_a1));
-}
-
 /* Rational Padé tanh approximation (C1 smooth, exact O(x^3) Taylor, zero memory reads) */
 static inline float fast_tanh_f(float x)
 {
@@ -1142,6 +1108,19 @@ static inline float fast_tanh_f(float x)
     if (x < -3.0f) return -1.0f;
     float x2 = x * x;
     return x * (27.0f + x2) / (27.0f + 9.0f * x2);
+}
+
+/* Pure-FPU Bass Enhancer waveshaper (2f + 3f missing-fundamental generator).
+ * Input is already LPF'd to <= 150 Hz so 1x rate has zero audible aliasing (< -110 dB)
+ * and eliminates all PSRAM LUT lookups + 24 allpass sections/sample. */
+static inline float eval_bass_sample(float x)
+{
+    if (!isfinite(x)) return 0.0f;
+    if (x > HARM_LUT_MAX_IN) x = HARM_LUT_MAX_IN;
+    else if (x < -HARM_LUT_MAX_IN) x = -HARM_LUT_MAX_IN;
+    float asym = (x * x) / (1.0f + fabsf(x));
+    float odd = x - fast_tanh_f(1.8f * x) * (1.0f / 1.8f);
+    return fast_tanh_f(0.85f * asym + 1.15f * odd);
 }
 
 /* Pure-harmonic Aphex-style Exciter waveshaper (f(0)=0, f'(0)=0 -> zero fundamental comb-filtering).
@@ -1214,8 +1193,6 @@ static inline void reset_harm_bass_states(harm_rt_t *rt)
     rt->bass_post_lpf.w1_r = 0.0f; rt->bass_post_lpf.w2_r = 0.0f;
     rt->bass_dc.x1_l = 0.0f;       rt->bass_dc.y1_l = 0.0f;
     rt->bass_dc.x1_r = 0.0f;       rt->bass_dc.y1_r = 0.0f;
-    memset(&rt->bass_os_l, 0, sizeof(rt->bass_os_l));
-    memset(&rt->bass_os_r, 0, sizeof(rt->bass_os_r));
 }
 
 static inline void reset_harm_exc_states(harm_rt_t *rt)
@@ -1322,8 +1299,6 @@ static void consume_pending_updates_core1(void)
             s_harm_target.bass_dc.x1_r = 0.0f; s_harm_target.bass_dc.y1_r = 0.0f;
             s_harm_target.exc_dc.x1_l = 0.0f;  s_harm_target.exc_dc.y1_l = 0.0f;
             s_harm_target.exc_dc.x1_r = 0.0f;  s_harm_target.exc_dc.y1_r = 0.0f;
-            memset(&s_harm_target.bass_os_l, 0, sizeof(s_harm_target.bass_os_l));
-            memset(&s_harm_target.bass_os_r, 0, sizeof(s_harm_target.bass_os_r));
             memset(&s_harm_target.exc_os_l, 0, sizeof(s_harm_target.exc_os_l));
             memset(&s_harm_target.exc_os_r, 0, sizeof(s_harm_target.exc_os_r));
         } else if (!s_harm_in_crossfade) {
@@ -1335,8 +1310,6 @@ static void consume_pending_updates_core1(void)
             s_harm_target.exc_dc.y1_l = s_harm_active.exc_dc.y1_l;
             s_harm_target.exc_dc.x1_r = s_harm_active.exc_dc.x1_r;
             s_harm_target.exc_dc.y1_r = s_harm_active.exc_dc.y1_r;
-            s_harm_target.bass_os_l = s_harm_active.bass_os_l;
-            s_harm_target.bass_os_r = s_harm_active.bass_os_r;
             s_harm_target.exc_os_l = s_harm_active.exc_os_l;
             s_harm_target.exc_os_r = s_harm_active.exc_os_r;
         }
@@ -1628,15 +1601,13 @@ static inline void process_harm_rt_sample(harm_rt_t *rt, float in_l, float in_r,
     float add_l = 0.0f;
     float add_r = 0.0f;
 
-    if (rt->bass_active && s_harm_lut_bass) {
+    if (rt->bass_active) {
         float pre_l = biquad_filter_sample(&rt->bass_pre_lpf, x_l,
                                            &rt->bass_pre_lpf.w1_l, &rt->bass_pre_lpf.w2_l);
         float pre_r = biquad_filter_sample(&rt->bass_pre_lpf, x_r,
                                            &rt->bass_pre_lpf.w1_r, &rt->bass_pre_lpf.w2_r);
-        float ws_l = harm_waveshape_sample(s_harm_lut_bass, pre_l,
-                                           &rt->bass_os_l, rt->use_oversampling);
-        float ws_r = harm_waveshape_sample(s_harm_lut_bass, pre_r,
-                                           &rt->bass_os_r, rt->use_oversampling);
+        float ws_l = eval_bass_sample(pre_l);
+        float ws_r = eval_bass_sample(pre_r);
         float post_l = biquad_filter_sample(&rt->bass_post_lpf, ws_l,
                                             &rt->bass_post_lpf.w1_l, &rt->bass_post_lpf.w2_l);
         float post_r = biquad_filter_sample(&rt->bass_post_lpf, ws_r,

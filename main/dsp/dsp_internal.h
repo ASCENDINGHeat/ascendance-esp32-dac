@@ -45,7 +45,6 @@
 #define PEAK_CEILING_S24    7918595.0f   // -0.5 dBFS
 #define SOFT_KNEE_S24       8196846.0f   // -0.2 dBFS
 
-#define HARM_LUT_SIZE       4096U
 #define HARM_LUT_MAX_IN     2.0f
 #define HARM_HB_SECTIONS    3
 #define HARM_BASS_MAX_MIX   0.65f
@@ -97,8 +96,6 @@ typedef struct {
     biquad_state_t     exc_post_hpf;
     dc_block_state_t   bass_dc;
     dc_block_state_t   exc_dc;
-    hb_os2x_state_t    bass_os_l;
-    hb_os2x_state_t    bass_os_r;
     hb_os2x_state_t    exc_os_l;
     hb_os2x_state_t    exc_os_r;
 } harm_rt_t;
@@ -198,7 +195,6 @@ extern float               s_auto_preamp_db;
 extern peq_dsp_pro_cfg_t   s_dsp_pro_cfg;
 
 extern peq_harmonics_cfg_t s_harm_cfg;
-extern float *s_harm_lut_bass;
 
 extern float    s_fir_upload_l[PEQ_FIR_MAX_TAPS_48K];
 extern float    s_fir_upload_r[PEQ_FIR_MAX_TAPS_48K];
@@ -259,7 +255,6 @@ void clamp_harmonics_cfg(peq_harmonics_cfg_t *cfg);
 void setup_default_harmonics(peq_harmonics_cfg_t *cfg);
 void compute_harm_rt(const peq_harmonics_cfg_t *cfg, int sample_rate,
                      bool ab_bypass, harm_rt_t *out);
-void init_harmonics_luts_once(void);
 
 uint32_t calc_crc32(const uint8_t *data, size_t len);
 void init_flat_profile(peq_profile_t *prof, const char *slot_name);
