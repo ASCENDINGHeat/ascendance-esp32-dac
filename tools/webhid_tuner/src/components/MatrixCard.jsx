@@ -26,7 +26,12 @@ export function MatrixCard({ mixer, onChangeMixer }) {
           value={mixer.mode}
           onChange={(e) => {
             const nextMode = parseInt(e.target.value, 10);
-            const nextCf = nextMode === 4 && mixer.crossfeedLevel === 0 ? 1 : mixer.crossfeedLevel;
+            const nextCf =
+              nextMode === 4 && mixer.crossfeedLevel === 0
+                ? 1
+                : nextMode === 0
+                ? 0
+                : mixer.crossfeedLevel;
             onChangeMixer({ ...mixer, mode: nextMode, crossfeedLevel: nextCf });
           }}
         >
@@ -34,7 +39,7 @@ export function MatrixCard({ mixer, onChangeMixer }) {
           <option value={1}>Mono Summed (Downmix)</option>
           <option value={2}>Channel Swap (L ↔ R)</option>
           <option value={3}>M/S Stereo Width</option>
-          <option value={4}>Headphone Crossfeed (Chu Moy)</option>
+          <option value={4}>Headphone Crossfeed (BS2B)</option>
           <option value={5}>Custom Channel Matrix</option>
         </select>
       </div>
@@ -91,7 +96,12 @@ export function MatrixCard({ mixer, onChangeMixer }) {
             value={mixer.crossfeedLevel}
             onChange={(e) => {
               const nextCf = parseInt(e.target.value, 10);
-              const nextMode = nextCf !== 0 && mixer.mode === 0 ? 4 : mixer.mode;
+              const nextMode =
+                nextCf > 0 && mixer.mode === 0
+                  ? 4
+                  : nextCf === 0 && mixer.mode === 4
+                  ? 0
+                  : mixer.mode;
               onChangeMixer({ ...mixer, mode: nextMode, crossfeedLevel: nextCf });
             }}
           >

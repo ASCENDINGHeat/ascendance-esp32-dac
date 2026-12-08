@@ -92,10 +92,10 @@ internal fun ToneMatrixCrossfeedCard(
                                 onClick = {
                                     showModeMenu = false
                                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    val nextCrossfeed = if (mode == MixerMode.CROSSFEED && mixer.crossfeedLevel == 0) {
-                                        1
-                                    } else {
-                                        mixer.crossfeedLevel
+                                    val nextCrossfeed = when {
+                                        mode == MixerMode.CROSSFEED && mixer.crossfeedLevel == 0 -> 1
+                                        mode == MixerMode.STEREO -> 0
+                                        else -> mixer.crossfeedLevel
                                     }
                                     if (mode == MixerMode.CUSTOM_MATRIX) {
                                         customMatrixExpanded = true
@@ -149,10 +149,10 @@ internal fun ToneMatrixCrossfeedCard(
                         selected = mixer.crossfeedLevel == idx,
                         onClick = {
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            val nextMode = if (idx > 0 && mixer.mode == MixerMode.STEREO.code) {
-                                MixerMode.CROSSFEED.code
-                            } else {
-                                mixer.mode
+                            val nextMode = when {
+                                idx > 0 && mixer.mode == MixerMode.STEREO.code -> MixerMode.CROSSFEED.code
+                                idx == 0 && mixer.mode == MixerMode.CROSSFEED.code -> MixerMode.STEREO.code
+                                else -> mixer.mode
                             }
                             onUpdateMixer(mixer.copy(mode = nextMode, crossfeedLevel = idx))
                         },

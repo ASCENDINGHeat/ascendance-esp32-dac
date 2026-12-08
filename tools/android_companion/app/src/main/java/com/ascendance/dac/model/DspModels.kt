@@ -36,7 +36,7 @@ enum class MixerMode(val code: Int, val label: String) {
     MONO(1, "Mono Summed (Downmix)"),
     SWAP(2, "Channel Swap (L <-> R)"),
     WIDTH(3, "M/S Stereo Width"),
-    CROSSFEED(4, "Headphone Crossfeed (Chu Moy)"),
+    CROSSFEED(4, "Headphone Crossfeed (BS2B)"),
     CUSTOM_MATRIX(5, "Custom Channel Matrix");
 
     companion object {

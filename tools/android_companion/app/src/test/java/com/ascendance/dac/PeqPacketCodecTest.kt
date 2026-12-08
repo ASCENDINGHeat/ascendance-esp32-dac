@@ -90,7 +90,7 @@ class PeqPacketCodecTest {
             put(18, MixerMode.CROSSFEED.code.toByte())
             put(19, (-25).toByte())
             put(20, 110)
-            put(21, 1)
+            put(21, 3) // BS2B level 3 (J. Meier 650 Hz / -9.5 dB)
             putInt(22, 96000)
         }.array()
 
@@ -103,6 +103,7 @@ class PeqPacketCodecTest {
         assertEquals(6, msg.activePresetSlot)
         assertEquals(-4.0f, msg.preampDb, 0.01f)
         assertEquals(-25, msg.mixerBalance)
+        assertEquals(3, msg.mixerCrossfeedLevel)
         assertEquals(96000, msg.sampleRateHz)
         assertEquals(-3.5f, msg.band.gain, 0.01f)
         assertEquals(1.41f, msg.band.q, 0.01f)

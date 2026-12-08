@@ -388,10 +388,10 @@ export function decodeInputReport(dataView) {
     activeSlot: dataView.getUint8(15),
     preampDb: dataView.getInt16(16, true) / 10.0,
     mixerPartial: {
-      mode: dataView.getUint8(18),
-      balance: dataView.getInt8(19),
-      widthPct: dataView.getUint8(20),
-      crossfeedLevel: dataView.getUint8(21),
+      mode: clamp(dataView.getUint8(18), 0, 5),
+      balance: clamp(dataView.getInt8(19), -100, 100),
+      widthPct: clamp(dataView.getUint8(20), 0, 200),
+      crossfeedLevel: clamp(dataView.getUint8(21), 0, 3),
     },
     sampleRateHz: dataView.getUint32(22, true),
   };

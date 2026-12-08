@@ -15,12 +15,13 @@ internal object HidStateReducer {
             if (msg.activeSlot in updatedNames.indices) {
                 updatedNames[msg.activeSlot] = msg.slotName
             }
+            val unifiedAutoPreamp = msg.dynamics.autoPreampEnabled
             state.copy(
                 activePresetSlot = msg.activeSlot,
                 slotNames = updatedNames,
-                dynamics = msg.dynamics,
+                dynamics = msg.dynamics.copy(autoPreampEnabled = unifiedAutoPreamp),
                 harmonics = msg.harmonics,
-                dspPro = msg.dspPro
+                dspPro = msg.dspPro.copy(autoPreampEnabled = unifiedAutoPreamp)
             )
         }
 

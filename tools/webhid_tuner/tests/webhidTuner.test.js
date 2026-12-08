@@ -218,11 +218,15 @@ describe('WebHID Tuner DSP, Protocol & Parsers', () => {
     pdv.setInt16(8, -25, true);
     pdv.setUint16(10, 141, true);
     pdv.setUint8(12, 5);
+    pdv.setUint8(18, 4);
+    pdv.setUint8(21, 3);
     pdv.setUint32(22, 96000, true);
 
     const prof = decodeInputReport(pdv);
     expect(prof.kind).toBe('profile');
     expect(prof.sampleRateHz).toBe(96000);
+    expect(prof.mixerPartial.mode).toBe(4);
+    expect(prof.mixerPartial.crossfeedLevel).toBe(3);
     expect(prof.band.gain).toBeCloseTo(-2.5, 2);
   });
 

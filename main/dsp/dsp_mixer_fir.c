@@ -27,11 +27,13 @@ void compute_mixer_rt(const peq_mixer_config_t *cfg, float sample_rate, mixer_rt
         break;
     }
     case MIXER_MODE_CROSSFEED: {
-        uint8_t lvl = (cfg->crossfeed_level > 0 && cfg->crossfeed_level <= 3) ? cfg->crossfeed_level : 1;
-        cf_en = true;
-        if (lvl == 1) cf_gain = 0.5957f;       // Chu Moy: 700 Hz, -4.5 dB
-        else if (lvl == 2) cf_gain = 0.5012f;  // Jan Meier: 700 Hz, -6.0 dB
-        else cf_gain = 0.3350f;                // J. Meier: 650 Hz, -9.5 dB
+        if (cfg->crossfeed_level > 0) {
+            uint8_t lvl = (cfg->crossfeed_level <= 3) ? cfg->crossfeed_level : 3;
+            cf_en = true;
+            if (lvl == 1) cf_gain = 0.5957f;       // Chu Moy: 700 Hz, -4.5 dB
+            else if (lvl == 2) cf_gain = 0.5012f;  // Jan Meier: 700 Hz, -6.0 dB
+            else cf_gain = 0.3350f;                // J. Meier: 650 Hz, -9.5 dB
+        }
         break;
     }
     case MIXER_MODE_CUSTOM_MATRIX:

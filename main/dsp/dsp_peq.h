@@ -49,7 +49,7 @@ typedef struct {
     mixer_mode_t mode;
     int8_t       balance;            // -100 (Full Left) to +100 (Full Right), 0 = Center
     uint8_t      width_pct;          // 0 (Mono) to 200 (Ultra-Wide), 100 = 1.0
-    uint8_t      crossfeed_level;    // 0 = Off, 1 = Low (-4.5 dB), 2 = High (-6.0 dB)
+    uint8_t      crossfeed_level;    // 0 = Off, 1 = Chu Moy (-4.5 dB), 2 = Jan Meier (-6.0 dB), 3 = J. Meier (-9.5 dB)
     float        custom_matrix[2][2];// [mLL, mRL], [mLR, mRR]
 } peq_mixer_config_t;
 

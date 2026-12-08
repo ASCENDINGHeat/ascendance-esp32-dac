@@ -114,9 +114,12 @@ export function useAscendanceDevice({ onClearSelection } = {}) {
           });
         }
       }
-      setDynamics(decoded.dynamics);
+      const unifiedAutoPreamp = Boolean(
+        decoded.dynamics?.autoPreampEnabled ?? decoded.dspPro?.autoPreampEnabled
+      );
+      setDynamics({ ...decoded.dynamics, autoPreampEnabled: unifiedAutoPreamp });
       if (decoded.harmonics) setHarmonics(decoded.harmonics);
-      if (decoded.dspPro) setDspPro(decoded.dspPro);
+      if (decoded.dspPro) setDspPro({ ...decoded.dspPro, autoPreampEnabled: unifiedAutoPreamp });
       return;
     }
 
@@ -532,7 +535,9 @@ export function useAscendanceDevice({ onClearSelection } = {}) {
 
   const handleChangeDynamics = useCallback(
     (nextDyn) => {
+      const autoPre = Boolean(nextDyn.autoPreampEnabled);
       setDynamics(nextDyn);
+      setDspPro((prev) => ({ ...prev, autoPreampEnabled: autoPre }));
       sendReport(encodeDynamicsConfig(nextDyn));
     },
     [sendReport]
@@ -548,7 +553,9 @@ export function useAscendanceDevice({ onClearSelection } = {}) {
 
   const handleChangeDspPro = useCallback(
     (nextPro) => {
+      const autoPre = Boolean(nextPro.autoPreampEnabled);
       setDspPro(nextPro);
+      setDynamics((prev) => ({ ...prev, autoPreampEnabled: autoPre }));
       sendReport(encodeSetDspPro(nextPro));
     },
     [sendReport]

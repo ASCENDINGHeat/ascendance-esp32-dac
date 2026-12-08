@@ -368,7 +368,7 @@ object PeqPacketCodec {
             mixerMode = mixerMode,
             mixerBalance = mixerBalance.coerceIn(-100, 100),
             mixerWidthPct = mixerWidthPct.coerceIn(0, 200),
-            mixerCrossfeedLevel = mixerCrossfeedLevel.coerceIn(0, 2),
+            mixerCrossfeedLevel = mixerCrossfeedLevel.coerceIn(0, 3),
             sampleRateHz = sampleRateHz
         )
     }

@@ -535,6 +535,7 @@ class DacViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update {
             it.copy(
                 dynamics = config,
+                dspPro = it.dspPro.copy(autoPreampEnabled = config.autoPreampEnabled),
                 pendingOfflineDraft = !it.usbInfo.connected || it.pendingOfflineDraft,
                 hasUnsavedChanges = true
             )
@@ -567,6 +568,7 @@ class DacViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update {
             it.copy(
                 dspPro = safe,
+                dynamics = it.dynamics.copy(autoPreampEnabled = safe.autoPreampEnabled),
                 pendingOfflineDraft = !it.usbInfo.connected || it.pendingOfflineDraft,
                 hasUnsavedChanges = true
             )
