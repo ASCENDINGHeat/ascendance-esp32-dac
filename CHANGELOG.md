@@ -2,6 +2,29 @@
 
 All notable changes to **Project ASCENDANCE** are documented in this file.
 
+## [v0.5.3] — 2026-12-09
+
+### Fixed (Cross-Layer Protocol, Firmware, WebHID & Android Parity)
+- **BS2B Crossfeed `Off` & Level 3 (`J. Meier`) Parity (`WP-1`):** Fixed `MIXER_MODE_CROSSFEED` (`7`) with `crossfeed_level == 0` falling back to level 1 (`Chu Moy`) in `main/dsp/dsp_mixer_fir.c`; reset `mixer.mode` to `0` (`STEREO`) when Crossfeed `Off` is selected in WebHID (`MatrixCard.jsx`) and Android (`ToneMatrixCrossfeedCard.kt`); expanded Android `PeqPacketCodec.parseReport()` crossfeed clamping from `0..2` to `0..3` so `J. Meier (650 Hz / -9.5 dB)` survives hardware sync; unified `autoPreampEnabled` mirroring across `CMD_SET_DYNAMICS` (`0x0B`) and `CMD_SET_DSP_PRO` (`0x0F`).
+- **Core 0 NVS Stack Offload, Concurrency & Zero-Pop Muting (`WP-2`):**
+  - Offloaded multi-KB NVS staging blobs (`peq_fir_nvs_t` `2,072 B`, `peq_slot_nvs_v3_t` `568 B`) in `main/dsp/dsp_nvs.c` into Core 0 `static` BSS guarded by `s_nvs_io_mutex`, sanitized all 10 stored bands on boot, and raised `tusb_cfg.task.size` to `6,144 B` in `main/usb/usb_uac.c`.
+  - Protected `s_fir_upload_l/r` under `s_peq_lock` snapshot staging, validated sequential FIR chunk offsets, persisted `nvs_meta_v3` on FIR clear, added 15 ms linear crossfading for live `mixer` and `fir_enabled` transitions, and included FIR in `A/B Bypass` (`0x08`) for true flat reference comparison.
+  - Computed boot-time `Auto-Preamp` attenuation in `peq_dsp_init()`, preserved `< 15 ms` rapid crossfades without resetting `double`-precision sub-bass states, cleared lookahead limiter delay buffers on `false -> true` enable, and enforced unconditional `isfinite()` checks on band & HID inputs.
+  - Retained PCNT quadrature encoder sub-detent remainders (`s_enc_rem %= 4`) across 20 ms polls in `main/hal/hal_controls.c`, serialized multi-task SSD1306 I2C transactions under `s_i2c_mutex`, fixed OLED `EQ Adjust` `[EXIT]` toolbar clipping and playback header overlap, replaced `"Saved to NVS"` with `"Saved to DAC"`, and implemented an atomic `audio_mute_reason_t` bitmask + `>= 15 ms` zero-pop mute hold before `i2s_channel_disable()` in `audio_pipeline_deinit()`.
+- **WebHID Transport Serialization, Disconnect & Parser Hardening (`WP-3`):** Added FIFO Promise write serialization, `navigator.hid` `disconnect` event cleanup, and active-band throttle cancellation in `useAscendanceDevice.js`; fixed React state-updater purity; enforced `>= 28 B` bounds and `0xFD` sub-tag checks in `protocol.js`; added `WAVE_FORMAT_EXTENSIBLE` float32, 8-bit/signed 24-bit PCM, and `#`/`//` comment stripping to `parseFirFileBuffer()`; guarded `NaN` inputs and blur-revert editing; switched `sw.js` to network-first HTML navigation with automatic version-stamped cache names.
+- **Android Companion FIFO USB Queue, Full Offline Push & SAF WAV Sniffing (`WP-4`):** Replaced unordered `scope.launch` fallback in `AscendanceUsbTransport.kt` with a 256-slot FIFO `DROP_OLDEST` `Channel`, `@Volatile` connection handles, disconnect queue draining, and `scope.cancel()` on `release()`; added `0x0F`, `0x0C`, and `0x08` packets to `DacViewModel.pushCurrentStateToHardware()` plus stale-throttle cancellation; detected WAV FIR files by `RIFF`/`WAVE` magic bytes for opaque SAF `content://` URIs with `OpenableColumns.DISPLAY_NAME` resolution; added `isFinite()` guards, code-point-safe 16-byte UTF-8 slot truncation, right-channel `HidStateReducer` band index clamping, and focus-safe `MatrixCoeffField` editing.
+- **Versioning, CI & Documentation Sync (`WP-5`):** Bumped WebHID (`0.5.3`) and Android Companion (`versionCode = 6`, `versionName = "0.5.3"`), added `docs/protocol/hid_vectors.json` triggers to CI workflows and `lintDebug` + `node --check` validation to `release.yml`, and purged stale `PSRAM LUT` / `3-level Chu Moy` references across `README.md` and `docs/`.
+
+## [v0.5.2] — 2026-12-09
+
+### Fixed (ESP32-S3 Firmware)
+- **Combined Harmonics CPU Headroom (`1×` Pure-FPU Bass Enhancer):** Moved the `50–150 Hz` Bass Enhancer from `2×` polyphase oversampling to `1×` native-rate pure-FPU waveshaping (since `2f`/`3f` harmonics ≤ `450 Hz` are > 50× below Nyquist at `44.1 / 48 kHz` and already band-limited by a post-LPF), eliminating Core 1 DMA underruns when Bass Enhancer, 2× Oversampled Exciter, Dynamic Bass, FIR, and 10-band PEQ run simultaneously.
+
+## [v0.5.1] — 2026-12-08
+
+### Fixed (ESP32-S3 Firmware)
+- **Zero-PSRAM Pure-FPU Aphex-Style Harmonic Exciter:** Replaced the `4096`-point Octal PSRAM waveshaper LUTs in `main/dsp/dsp_harmonics.c` with pure Core 1 FPU-register Aphex-style fundamental-subtracted waveshapers (`Tube`, `Tape`, `Air`), eliminating external SPI/PSRAM cache misses during NVS flash operations and removing comb-filtering phase cancellation against the dry path.
+
 ## [v0.5.0] — 2026-12-07
 
 ### Added (ESP32-S3 Firmware, OLED, WebHID & Android Parity)

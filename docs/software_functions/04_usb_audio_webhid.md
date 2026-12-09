@@ -28,8 +28,8 @@ The USB subsystem configures the ESP32-S3 Native USB OTG PHY as a **USB Composit
   (tud_audio_rx_done_isr -> SPSC)          (tud_hid_set_report_cb)
          │                                           │
          ▼                                           ▼
-  PSRAM Ringbuffer                            peq_live_update_band()
- (Clock Drift Sync)                           (Volatile SRAM Table)
+  DRAM_ATTR SPSC Ring Buffer                  peq_live_update_band()
+ (12,288 B Clock Drift Sync)                   (Volatile SRAM Table)
          │
          ▼
   I2S Master DMA
@@ -66,7 +66,7 @@ esp_err_t webhid_peq_init(void)
             .vbus_monitor_io = -1,
         },
         .task = {
-            .size = 4096,
+            .size = 6144,
             .priority = 5,
             .xCoreID = 0, // Pinned strictly to Core 0
         },

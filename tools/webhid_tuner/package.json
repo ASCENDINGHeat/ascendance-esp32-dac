@@ -1,7 +1,7 @@
 {
   "name": "ascendance-webhid-tuner",
   "private": true,
-  "version": "0.5.0",
+  "version": "0.5.3",
   "type": "module",
   "description": "ASCENDANCE Hi-Fi DAC React WebHID Live EQ Tuner",
   "scripts": {

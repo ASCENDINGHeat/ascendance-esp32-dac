@@ -10,9 +10,9 @@
 
 ## 1. Executive Summary
 
-This project implements an audiophile-grade, driverless **USB Audio Class 1.0 (UAC 1.0) DAC and Real-Time DSP Audio Processor** using the **YD-ESP32-S3 (N16R8)** development board. Digital audio streams at 48,000 Hz / 16-bit stereo PCM are received over the Native USB OTG port, processed through a **dynamic 1-to-10 band Parametric Equalizer (PEQ)** with **click-free double-buffered linear crossfading**, and transmitted over an I2S digital audio bus into a **Texas Instruments GY-PCM5102A 32-bit DAC**. The ground-centered analog output is boosted by an onboard **NXP/Philips TDA1308 Class-AB headphone amplifier** to drive headphones from 16 Ω to 600 Ω.
+This project implements an audiophile-grade, driverless **USB Audio Class 1.0 (UAC 1.0) DAC and Real-Time DSP Audio Processor** using the **YD-ESP32-S3 (N16R8)** development board. Digital audio streams at **44.1 / 48.0 kHz 24-bit stereo PCM** are received over the Native USB OTG port (Asynchronous UAC 1.0 with 10.14 PI+EMA feedback), processed through a **dynamic 1-to-10 band Dual-Mono Parametric Equalizer (PEQ)**, FIR convolution, pure-FPU Harmonics/Dynamic Bass, 4-level BS2B Crossfeed, and **click-free 15 ms double-buffered linear crossfading**, and transmitted in 32-bit MSB-aligned slots over an I2S digital audio bus into a **Texas Instruments GY-PCM5102A 32-bit DAC**. The ground-centered analog output is boosted by an onboard **NXP/Philips TDA1308 Class-AB headphone amplifier** to drive headphones from 16 Ω to 600 Ω.
 
-Simultaneously, the device provides an on-device **SSD1306 128x64 OLED display**, hardware **EC11 rotary encoder**, tactile mode pushbutton, and a **driverless WebHID live tuner web application** (`tools/webhid_tuner/`, modular React + Vite built into standalone `dist/index.html`) allowing 60 FPS real-time parametric curve editing inside standard web browsers over the same USB-C cable.
+Simultaneously, the device provides an on-device **SSD1306 128x64 OLED display**, hardware **EC11 rotary encoder**, tactile mode pushbutton, and a **driverless WebHID live tuner web application** (`tools/webhid_tuner/`, modular React + Vite built into standalone `dist/index.html`) plus a **native Android Companion app** (`tools/android_companion/`) allowing 60 FPS real-time parametric curve editing over the same USB-C cable.
 
 ---
 
@@ -21,8 +21,8 @@ Simultaneously, the device provides an on-device **SSD1306 128x64 OLED display**
 ```
   ┌─────────────────────────────────────────────────────────┐
   │ HOST PC / MAC / LINUX / ANDROID PHONE                   │
-  │   • USB Audio Class 1.0 (48.0 kHz / 16-bit Stereo PCM)  │
-  │   • WebHID Client (Google Chrome, MS Edge, Opera)       │
+  │   • USB Audio Class 1.0 (44.1 / 48.0 kHz 24-bit PCM)    │
+  │   • WebHID / Android USB HID Client (Interface #2)      │
   └────────────────────────────┬────────────────────────────┘
                                │ Native USB Type-C Cable
                                ▼
@@ -31,25 +31,26 @@ Simultaneously, the device provides an on-device **SSD1306 128x64 OLED display**
   │                                                         │
   │  ┌─────────────────────────┐   ┌─────────────────────┐  │
   │  │ Interface 0 & 1: UAC 1.0│   │ Interface 2: WebHID │  │
-  │  │ • 1 ms Isochronous OUT  │   │ • 64-byte IN/OUT    │  │
+  │  │ • Async ISO OUT + 0x81  │   │ • 64-byte IN/OUT    │  │
   │  │ • Feature Unit Vol/Mute │   │ • 60 FPS Live Tuning│  │
   │  └────────────┬────────────┘   └──────────┬──────────┘  │
-  │               │ 192 bytes/ms              │ 64-byte raw │
+  │               │ ≤ 294 B/ms (DRAM SPSC)    │ 64-byte raw │
   │               ▼                           ▼             │
   │  ┌─────────────────────────┐   ┌─────────────────────┐  │
   │  │ CORE 1: AUDIO DSP TASK  │   │ CORE 0: CONTROL     │  │
   │  │ (Priority 10)           │   │ • TinyUSB Event Loop│  │
-  │  │ • UAC 1.0 FIFO Read     │   │ • WebHID Parser     │  │
-  │  │ • 1-10 Band PEQ Biquads │   │ • OLED I2C Display  │  │
-  │  │ • 15 ms Crossfade Blend │   │ • PCNT Rotary Decode│  │
-  │  │ • Saturation Clamping   │   │ • NVS Wear-Leveling │  │
-  │  │ • I2S0 DMA Stream Out   │   │ • Source Arbiter    │  │
+  │  │ • SPSC Ring Buffer Read │   │ • WebHID Parser     │  │
+  │  │ • 1-10 Band PEQ + FIR   │   │ • OLED I2C + FFT    │  │
+  │  │ • Pure-FPU Harm + BS2B  │   │ • PCNT Rotary Decode│  │
+  │  │ • 15 ms Crossfade Blend │   │ • NVS Wear-Leveling │  │
+  │  │ • Limiter + 24b Clamp   │   │ • Source Arbiter    │  │
+  │  │ • I2S0 DMA Stream Out   │   │                     │  │
   │  └────────────┬────────────┘   └─────────────────────┘  │
   └───────────────┼─────────────────────────────────────────┘
-                  │ I2S Philips Bus (3-Wire):
-                  │ GPIO 4: LCK (Word Select / 48 kHz)
-                  │ GPIO 5: DIN (Serial Audio Data)
-                  │ GPIO 6: BCK (Bit Clock / 1.536 MHz)
+                  │ I2S Philips Bus (3-Wire, 32-bit Slots):
+                  │ GPIO 4: LCK (Word Select / 44.1 or 48 kHz)
+                  │ GPIO 5: DIN (Serial Audio Data, 24b MSB)
+                  │ GPIO 6: BCK (Bit Clock / 2.8224 or 3.072 MHz)
                   │ GPIO 7: XMT (Hardware Soft-Mute, Active-LOW)
                   ▼
   ┌─────────────────────────────────────────────────────────┐

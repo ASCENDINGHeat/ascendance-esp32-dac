@@ -134,11 +134,11 @@ When generating board header files (`board_pins.h`), use this exact canonical ma
 | Task Name | Core Affinity | Stack Size | Priority | Responsibility |
 | :--- | :---: | :---: | :---: | :--- |
 | **`audio_dsp_task`** | **Core 1** | **8,192 B** | **10** | Real-time 24-bit UAC DSP (double-precision sub-bass + PIE SIMD 10-band EQ, FIR, Harmonics/Dynamic Bass, 4-level BS2B Matrix, 18 Hz HPF, Vol/Trim, Limiter, TPDF Dither) & I2S0 DMA |
-| **`tinyusb_task`** | **Core 0** | **4,096 B** | **5** | TinyUSB Asynchronous UAC 1.0 dual-rate audio (`44.1 / 48 kHz`, `294 B` EP OUT, SPSC ring buffer) + 64-byte raw HID dispatcher |
-| **`ctrl_disp`** | **Core 0** | **6,144 B** | **4** | Button/encoder event handler, NVS v3 save engine, and 18-item OLED menu state machine |
+| **`tinyusb_task`** | **Core 0** | **6,144 B** | **5** | TinyUSB Asynchronous UAC 1.0 dual-rate audio (`44.1 / 48 kHz`, `294 B` EP OUT, SPSC ring buffer) + 64-byte raw HID dispatcher |
+| **`ctrl_disp`** | **Core 0** | **6,144 B** | **4** | Button/encoder event handler, NVS v3 save engine (static BSS staging), and 18-item OLED menu state machine |
 | **`controls_task`** | **Core 0** | **3,072 B** | **3** | 50 Hz hardware PCNT rotary encoder delta poll & button click/double/long debounce |
 | **`oled_ui_task`** | **Core 0** | **4,096 B** | **2** | 10 FPS SSD1306 I2C framebuffer (`Classic`/`Curve`/`VU -60..0 dBFS`/`Split`/`32-Band 1024-pt FFT`), hot-plug probe, dimmer |
-| **`main` (`app_main`)** | **Core 0** | **8,192 B** | **1** | Boot init (`CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192`): NVS v3, I2S, PSRAM LUTs, debug-gated chime (static BSS), USB |
+| **`main` (`app_main`)** | **Core 0** | **8,192 B** | **1** | Boot init (`CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192`): NVS v3, Auto-Preamp, I2S, debug-gated chime (static BSS), USB |
 
 ---
 

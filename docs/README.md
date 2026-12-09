@@ -35,11 +35,11 @@ To ensure rapid navigation for embedded engineers, system architects, and autono
 ## 2. Master Documentation Directory
 
 ### Tier 1: Core System & Active Firmware Implementation
-*Definitive technical specifications for the `v0.5.0` code compiled, flashed, and operating on hardware today.*
+*Definitive technical specifications for the `v0.5.3` code compiled, flashed, and operating on hardware today.*
 
 | Document | Primary Focus | Key Subsystems & Topics Covered |
 | :--- | :--- | :--- |
-| **[Current Firmware Implementation](firmware/current_firmware_implementation.md)** | **Definitive Production Record** | Verified `v0.5.0` operational state: Asynchronous UAC 1.0 (`44.1 / 48.0 kHz`, 24-bit) + WebHID composite device (`303A:4002`), Dual-Mono 1–10 band PEQ with double-precision sub-bass (`< 120 Hz`) & `esp-dsp` PIE SIMD, Dynamic Bass, 4-level BS2B Crossfeed, DAC Output Trim (`0/-6/-12/-18 dB`), 32-band 1024-pt FFT OLED view, 8-slot NVS v3 + `dsp_pro_v1`, and flash commands. |
+| **[Current Firmware Implementation](firmware/current_firmware_implementation.md)** | **Definitive Production Record** | Verified `v0.5.3` operational state: Asynchronous UAC 1.0 (`44.1 / 48.0 kHz`, 24-bit) + WebHID composite device (`303A:4002`), Dual-Mono 1–10 band PEQ with double-precision sub-bass (`< 120 Hz`) & `esp-dsp` PIE SIMD, pure-FPU Bass Enhancer & `2×` Exciter, Dynamic Bass, 4-level BS2B Crossfeed, DAC Output Trim (`0/-6/-12/-18 dB`), 32-band 1024-pt FFT OLED view, 8-slot NVS v3 + `dsp_pro_v1`, and flash commands. |
 | **[Software Architecture](firmware/software.md)** | **Software Architecture & HAL** | Modular `main/{audio,dsp,usb,ui,hal}/` C subsystems, ESP-IDF v6.1 `driver/i2s_std.h`, FreeRTOS dual-core task layout (Core 0 control/FFT vs Core 1 hard real-time audio), memory model, and developer invariants. |
 | **[Hardware & Wiring Guide](hardware/hardware.md)** | **Electrical & Physical Assembly** | Complete Bill of Materials (BOM), **100% Through-Hole recommendations**, YD-ESP32-S3 physical header pinouts, 5V power routing (`IN-OUT` jumper), DAC solder jumpers, and star-grounding rules. |
 | **[Hardware Schematics Guide](hardware/schematics.md)** | **Circuit Schematics & Verification** | Netlists, CLC Pi-filter calculations, pre-assembly sign-off checklists, and verified vector schematics: [`DSP+DAC+SCREEN.svg`](schematics/DSP+DAC+SCREEN.svg) (Rev 1.1, Production), [`DSP+DAC.svg`](schematics/DSP+DAC.svg) (Rev 1.3), and [`DSP+DAC+LOCAL.svg`](schematics/DSP+DAC+LOCAL.svg) (Rev 1.2). |
@@ -64,10 +64,10 @@ To ensure rapid navigation for embedded engineers, system architects, and autono
 | Document | Primary Focus | Key Subsystems & Topics Covered |
 | :--- | :--- | :--- |
 | **[System Architecture & Overview](reference/architecture.md)** | **High-Level Design & Trade-offs** | System dataflow, DSP boundaries, dual-core workload distribution, and technical comparison of USB UAC vs wireless/local transports. |
-| **[Master Agentic AI Developer Reference](reference/agentic_ai_reference.md)** | **Autonomous AI Developer Manual** | The 10 Golden Invariants (`v0.5.0`), master pinout definitions, FreeRTOS task matrix, automated diagnostic triage tree, and links to local workspace [`AGENTS.md`](../AGENTS.md) & [`.agents/skills/`](../.agents/skills/). |
+| **[Master Agentic AI Developer Reference](reference/agentic_ai_reference.md)** | **Autonomous AI Developer Manual** | The 10 Golden Invariants (`v0.5.3`), master pinout definitions, FreeRTOS task matrix, automated diagnostic triage tree, and links to local workspace [`AGENTS.md`](../AGENTS.md) & [`.agents/skills/`](../.agents/skills/). |
 | **[Troubleshooting & Root Cause Analysis](guides/troubleshooting.md)** | **Post-Mortems & Preventative Eng** | Deep-dive post-mortems: eliminating 1 kHz USB frame buzz, star-grounding architecture, subnormal float DSP slowdowns, Core 1 cache panics during NVS commits, DWC2 FIFO limits, and brownout resets. |
-| **[WebHID Live Tuner Application](../tools/webhid_tuner/)** | **Driverless React + Vite PWA (`v0.5.0`)** | Modular Chromium browser interactive client (`src/` compiled via `npm run build` into single-file `dist/index.html`): HTML5 Canvas magnitude/phase/GD visualizer, Dual-Mono L/R, AutoEQ Quick-Import, Channel Matrix & 4-level BS2B Crossfeed, Bass Enhancer / Dynamic Bass / Exciter, FIR Impulse Filter, and DAC Output Trim. |
-| **[Android Companion Application](../tools/android_companion/)** | **Native Mobile USB App (`v0.5.0`)** | Kotlin + Jetpack Compose Android app claiming control interface #2 without interrupting OS audio; pinch-to-Q Canvas, AutoEQ Quick-Import, Offline Preview Mode, DAC Presets (1–8), DAC Output Trim, and local phone profile library. |
+| **[WebHID Live Tuner Application](../tools/webhid_tuner/)** | **Driverless React + Vite PWA (`v0.5.3`)** | Modular Chromium browser interactive client (`src/` compiled via `npm run build` into single-file `dist/index.html`): HTML5 Canvas magnitude/phase/GD visualizer, Dual-Mono L/R, AutoEQ Quick-Import, Channel Matrix & 4-level BS2B Crossfeed, Bass Enhancer / Dynamic Bass / Exciter, FIR Impulse Filter, and DAC Output Trim. |
+| **[Android Companion Application](../tools/android_companion/)** | **Native Mobile USB App (`v0.5.3`)** | Kotlin + Jetpack Compose Android app claiming control interface #2 without interrupting OS audio; pinch-to-Q Canvas, AutoEQ Quick-Import, Offline Preview Mode, DAC Presets (1–8), DAC Output Trim, and local phone profile library. |
 
 ---
 

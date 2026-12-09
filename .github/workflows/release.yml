@@ -79,10 +79,10 @@ jobs:
           fi
           if [ -n "$ANDROID_KEYSTORE_B64" ]; then
             echo "$ANDROID_KEYSTORE_B64" | base64 -d > "$ANDROID_KEYSTORE_PATH"
-            gradle testDebugUnitTest assembleRelease --no-daemon
+            gradle testDebugUnitTest lintDebug assembleRelease --no-daemon
             cp app/build/outputs/apk/release/app-release.apk app/build/outputs/apk/ascendance-android-companion-${RELEASE_TAG}.apk
           else
-            gradle testDebugUnitTest assembleDebug --no-daemon
+            gradle testDebugUnitTest lintDebug assembleDebug --no-daemon
             cp app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/ascendance-android-companion-${RELEASE_TAG}-debug.apk
           fi
 
@@ -120,9 +120,21 @@ jobs:
           cache: 'npm'
           cache-dependency-path: tools/webhid_tuner/package-lock.json
 
-      - name: Package WebHID Tuner
+      - name: Package & Validate WebHID Tuner
         run: |
           (cd tools/webhid_tuner && npm ci && npm test && npm run build)
+          python3 - <<'EOF'
+          import re, subprocess, tempfile, pathlib
+          html = pathlib.Path("tools/webhid_tuner/dist/index.html").read_text(encoding="utf-8")
+          scripts = re.findall(r"<script[^>]*>(.*?)</script>", html, flags=re.DOTALL | re.IGNORECASE)
+          assert scripts, "No <script> block found in tools/webhid_tuner/dist/index.html"
+          for idx, js in enumerate(scripts, 1):
+              with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False) as tf:
+                  tf.write(js)
+                  path = tf.name
+              subprocess.run(["node", "--check", path], check=True)
+              print(f"Script block #{idx} syntax OK ({len(js)} chars)")
+          EOF
           cp tools/webhid_tuner/dist/index.html release-assets/ascendance-webhid-tuner-${RELEASE_TAG}.html
 
       - name: Publish GitHub Release

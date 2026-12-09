@@ -10,6 +10,7 @@ on:
       - 'sdkconfig.defaults'
       - 'sdkconfig.ci'
       - 'tools/webhid_tuner/**'
+      - 'docs/protocol/hid_vectors.json'
       - '.github/workflows/build.yml'
   pull_request:
     branches: [ "main", "dev", "staging" ]
@@ -20,6 +21,7 @@ on:
       - 'sdkconfig.defaults'
       - 'sdkconfig.ci'
       - 'tools/webhid_tuner/**'
+      - 'docs/protocol/hid_vectors.json'
       - '.github/workflows/build.yml'
   workflow_dispatch:
 

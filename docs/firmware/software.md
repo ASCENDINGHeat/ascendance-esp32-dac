@@ -35,8 +35,8 @@ The firmware transforms the ESP32-S3 into a driverless, high-resolution **USB Au
  │   • High-Priority Audio DSP Task (`audio_dsp_task`, Priority 10, 8,192 B)   │
  │   • Safe Zero-Pop Sample-Rate Reclocking (44.1 / 48.0 kHz)                  │
  │   • 1-to-10 Band Dual-Mono L/R PEQ (8 RBJ Biquad Topologies) + Loudness     │
- │   • `esp-dsp` FIR Impulse Filter + PSRAM-LUT Bass & Tube/Tape/Air Exciter   │
- │   • 2x2 Channel Matrix Mixer & 3-Level Chu Moy Headphone Crossfeed          │
+ │   • `esp-dsp` FIR Impulse Filter + Pure-FPU Bass & 2x Tube/Tape/Air Exciter │
+ │   • 2x2 Channel Matrix Mixer & 4-Level BS2B Headphone Crossfeed             │
  │   • 15 ms Click-Free Crossfader + Preamp-Normalized Instant A/B Bypass      │
  │   • -0.5 dBFS Lookahead Limiter + 24-bit Clamp `[-8388608, 8388607]`        │
  │   • Master I2S0 DMA Streamer (32-bit Stereo Slots MSB-Aligned)              │
@@ -54,17 +54,18 @@ The firmware transforms the ESP32-S3 into a driverless, high-resolution **USB Au
 ```
 
 ### 1.1 Source Tree Layout
-The codebase is structured into modular, decoupled C subsystems in [`main/`](../../main) and browser tooling in [`tools/`](../../tools):
+The codebase is structured into modular, decoupled C subsystems in [`main/`](../../main) and client tooling in [`tools/`](../../tools):
 
 ```
 ├── .github/workflows/
 │   ├── build.yml                          # ESP-IDF v6.1 CI build, merged bin, size report & WebHID check
-│   └── release.yml                        # Tagged GitHub Release firmware & tuner packaging
+│   ├── android.yml                        # Android Companion unit tests, lintDebug & APK CI
+│   └── release.yml                        # Tagged GitHub Release firmware, Android APK & WebHID packaging
 ├── CMakeLists.txt                         # Top-level ESP-IDF project build script
 ├── sdkconfig.defaults                     # Platform, Flash (16MB), and Octal PSRAM configurations
 ├── docs/                                  # Complete technical specifications & schematics
 │   ├── firmware/
-│   │   ├── current_firmware_implementation.md # Exhaustive v0.5.0 firmware technical record
+│   │   ├── current_firmware_implementation.md # Exhaustive v0.5.3 firmware technical record
 │   │   └── software.md                    # (This document) Software architecture & HAL reference
 │   ├── hardware/hardware.md               # Electrical pinouts, schematics & jumper configurations
 │   ├── guides/parametric_eq_guide.md      # DSP biquad mathematics & filter design manual
@@ -85,8 +86,8 @@ The codebase is structured into modular, decoupled C subsystems in [`main/`](../
 │   ├── hal/hal_controls.c / .h            # Hardware PCNT rotary encoder & debounced button handlers
 │   ├── hal/hal_led.c / .h                 # WS2812B aRGB LED volume loudness driver (RMT 800kHz)
 └── tools/
-    └── webhid_tuner/
-        └── index.html                     # Driverless WebHID live GUI client (HTML5 Canvas)
+    ├── webhid_tuner/                      # React 18 + Vite + esbuild single-file PWA (`src/`, `public/`, `tests/`)
+    └── android_companion/                 # Native Kotlin + Jetpack Compose USB HID companion (`com.ascendance.dac`)
 ```
 
 ---
@@ -181,14 +182,14 @@ All coefficients are normalized by dividing by $a_0$.
 ### 3.2 Extended Topologies, Dual-Mono L/R & Matrix/Crossfeed
 * In addition to Peaking, Low-Shelf, and High-Shelf, the engine implements gain-independent RBJ topologies: **High-Pass (HPF, 4)**, **Low-Pass (LPF, 5)**, **Notch (NTCH, 6)**, and **Band-Pass (BPF, 7)**.
 * Each channel (`PEQ_CH_LEFT`, `PEQ_CH_RIGHT`) scales independently or linked (`PEQ_CH_LINKED`) between 1 and 10 active bands without heap re-allocation.
-* Post-EQ processing applies a `2×2` channel matrix (`Stereo`, `Mono Mix`, `L-Only`, `R-Only`, `Swap L/R`, `Mid-Side Width 0–200%`, `L/R Balance`, `Custom Matrix`) and optional 3-level **Chu Moy Crossfeed** (`Off / Mild / Medium`: 700 Hz 1st-order LPF + ~270 µs circular delay buffer `CROSSFEED_MAX_DELAY = 32`).
+* Post-EQ processing applies a `2×2` channel matrix (`Stereo`, `Mono Mix`, `L-Only`, `R-Only`, `Swap L/R`, `Mid-Side Width 0–200%`, `L/R Balance`, `Custom Matrix`) and optional 4-level tonal-neutral **BS2B Headphone Crossfeed** (`0=Off`, `1=Chu Moy 700 Hz/-4.5 dB`, `2=Jan Meier 700 Hz/-6.0 dB`, `3=J. Meier 650 Hz/-9.5 dB`), crossfaded click-free over `15 ms`.
 
 ### 3.3 15 ms Click-Free Crossfader, A/B Toggle & Cross-Core Staging
 To eliminate clicks, pops, or zipper noise when dragging sliders or switching presets:
-1. Core 0 computes target biquad and mixer coefficients on the stack outside locks, then atomically stages `s_pending_*` under `portMUX_TYPE` spinlock (`s_peq_lock`) with generation validation (`s_state_gen`).
-2. Core 1 (`peq_dsp_process_interleaved_s24_to_s32` / `peq_dsp_process_interleaved_s16_to_s32`) consumes staged updates and runs an interpolation loop across $N_{\text{fade}} = \text{round}(0.015 \times f_s)$ samples ($662 / 720 / 1440$ samples):
+1. Core 0 computes target biquad and mixer coefficients in static BSS staging structs outside locks, then atomically stages `s_pending_*` under `portMUX_TYPE` spinlock (`s_peq_lock`) with generation validation (`s_state_gen`).
+2. Core 1 (`peq_dsp_process_interleaved_s24_to_s32` / `peq_dsp_process_interleaved_s16_to_s32`) consumes staged updates and runs an interpolation loop across $N_{\text{fade}} = \text{round}(0.015 \times f_s)$ samples ($662 / 720$ samples at `44.1 / 48.0 kHz`):
    $$y[n] = (1.0 - \beta) \cdot y_{\text{active}}[n] + \beta \cdot y_{\text{target}}[n], \quad \beta \in [0.0, 1.0]$$
-3. **Preamp-Normalized Instant A/B Bypass:** `peq_dsp_set_ab_bypass()` (`0x08`) toggles flat EQ comparison cleanly across the 15 ms crossfade while keeping `preamp_gain_db` active (transient only, never saved to NVS). When `ab_bypass == true`, Equal Loudness and both the Bass Enhancer and Harmonic Exciter smoothly crossfade to dry bypass over `15 ms`.
+3. **Preamp-Normalized Instant A/B Bypass:** `peq_dsp_set_ab_bypass()` (`0x08`) toggles flat reference comparison cleanly across the 15 ms crossfade (transient only, never saved to NVS). When `ab_bypass == true`, PEQ, FIR convolution, Equal Loudness, Dynamic Bass, Bass Enhancer, and Harmonic Exciter all smoothly crossfade to dry bypass over `15 ms`.
 4. `biquad_filter_sample()` flushes subnormal delay states ($< 1 \times 10^{-15}$) to zero, and `calculate_biquad()` validates `isfinite()` / non-zero `a0` with safe passthrough fallback.
 
 ### 3.4 Saturation Protection & Pre-Gain Headroom
@@ -253,32 +254,37 @@ The control subsystem operates across three modes (**Default Playback**, **Main 
 | **Button 1 (◄)** | Short Click | **Open On-Screen Menu** (enters Main Menu Mode) | Switches OLED body to interactive Menu List | Maintained at current volume loudness |
 | **Button 1 (◄)** | Long Press ($>800\text{ ms}$) | Cycle DAC Preset backward (`Slot 8..1`) | Slot overlay popup | Maintained at current volume loudness |
 | **Button 2 (►)** | Short Click | Cycle DAC Preset forward (`Slot 1..8`) | Slot overlay popup | Maintained at current volume loudness |
-| **Button 2 (►)** | Double-Click | Cycle **OLED Screen View** (`Classic -> EQ Curve -> VU Meters -> Split`) | View popup overlay & live renderer | Maintained at current volume loudness |
+| **Button 2 (►)** | Double-Click | Cycle **OLED Screen View** (`Classic -> EQ Curve -> VU Meters -> Split -> Spectrum`) | View popup overlay & live renderer | Maintained at current volume loudness |
 
 #### 2. Main Menu Navigation Mode (Modal Menu Active)
 
 | Control Input | Action | Function | UI Response | WS2812B aRGB LED Response |
 | :--- | :--- | :--- | :--- | :--- |
-| **Rotary Turn** | CW / CCW | **Scroll Menu Items** up / down | Inverse highlight bar moves across 13 menu options | Maintained at current volume loudness |
+| **Rotary Turn** | CW / CCW | **Scroll Menu Items** up / down | Inverse highlight bar moves across 18 menu options | Maintained at current volume loudness |
 | **Button 2 (►)** | Short Click | **Move Down** menu item list | Selection bar advances to next item | Maintained at current volume loudness |
 | **Button 1 (◄)** | Short Click | **Exit Menu / Back** to Playback Mode | Reverts immediately to Default Playback display | Maintained at current volume loudness |
-| **Encoder SW** | Short Click | **Confirm / Cycle** | Enters Live EQ Editor or cycles parameter (broadcasts `0xFD` on harmonics changes) | Maintained at current volume loudness |
+| **Encoder SW** | Short Click | **Confirm / Cycle** | Enters Live EQ Editor or cycles parameter (broadcasts `0xFD` on DSP changes) | Maintained at current volume loudness |
 | **Encoder SW** | Long Press ($>800\text{ ms}$) | **Quick Save to DAC** | `"Saved to DAC"` popup overlay | Maintained at current volume loudness |
 
-#### 3. Menu Architecture (13 Selectable Options, $\le 20$ Chars at `x = 2`)
+#### 3. Menu Architecture (18 Selectable Options, $\le 20$ Chars at `x = 2`)
 1. **1. Live EQ Adjust:** Enters on-device digit-by-digit PEQ editor on active slot.
 2. **2. Slot:<Name>:** Cycles DAC Presets `Slot 1`–`Slot 8`.
-3. **3. A/B:<Active/Bypass>:** Toggles transient preamp-normalized A/B comparison (crossfades PEQ, Loudness, Bass Enhancer, and Exciter over `15 ms`).
-4. **4. Crossfeed:<Off/Low/High>:** Cycles Headphone Crossfeed (Chu Moy) level.
+3. **3. A/B:<Active/Bypass>:** Toggles transient flat reference A/B comparison (crossfades PEQ, FIR, Loudness, Dynamic Bass, Bass Enhancer, and Exciter over `15 ms`).
+4. **4. Crossfeed:<Off/CM/JM/JM+>:** Cycles 4-level BS2B Headphone Crossfeed (`Off`, `Chu Moy`, `Jan Meier`, `J. Meier`).
 5. **5. Loudness:<Off/Mild/Full>:** Cycles Equal Loudness (ISO 226) mode.
 6. **6. Limiter:<On/Off>:** Toggles True-Peak Limiter (`-0.5 dBFS`, 1.5 ms lookahead).
-7. **7. View:<Classic/Curve/VU/Split>:** Cycles Playback Body visualizer mode.
-8. **8. Bass Enh:<On/Off>:** Quick-toggles Psychoacoustic Bass Enhancer (`Off` / `On`) and triggers an immediate `0xFD` WebHID telemetry update.
-9. **9. Exciter:<Off/Tube/Tape/Air>:** Cycles Harmonic Exciter (`Off` $\rightarrow$ `Tube` $\rightarrow$ `Tape` $\rightarrow$ `Air` $\rightarrow$ `Off`) and triggers an immediate `0xFD` WebHID telemetry update.
-10. **10. Preamp:<dB>:** Cycles headroom attenuation ($0.0, -2.0, -4.0, -6.0\text{ dB}$).
-11. **11. Input:<Source>:** Cycles `USB DAC` $\rightarrow$ `Tone Generator` $\rightarrow$ `Frequency Sweep`.
-12. **12. Save to DAC:** Commits active slot, dynamics, and global harmonics (`harm_cfg_v1`) to persistent DAC flash.
-13. **13. Exit Menu:** Closes menu and returns to Playback Mode.
+7. **7. View:<Classic/Curve/VU/Split/Spectrum>:** Cycles Playback Body visualizer mode (5 views incl. 32-band 1024-pt FFT).
+8. **8. Bass Enh:<On/Off>:** Quick-toggles Psychoacoustic Bass Enhancer (`Off` / `On`) and broadcasts `0xFD`.
+9. **9. Exciter:<Off/Tube/Tape/Air>:** Cycles Harmonic Exciter (`Off` $\rightarrow$ `Tube` $\rightarrow$ `Tape` $\rightarrow$ `Air` $\rightarrow$ `Off`) and broadcasts `0xFD`.
+10. **10. Preamp:<dB>:** Cycles manual headroom attenuation ($0.0, -2.0, -4.0, -6.0\text{ dB}$).
+11. **11. AutoPreamp:<On/Off>:** Toggles automatic cascade headroom guard (`20 Hz..20 kHz`).
+12. **12. VolTaper:<Std/Log>:** Switches between standard quadratic and IEM-friendly logarithmic dB (`-60..0 dB`) volume tapers.
+13. **13. OutTrim:<0/-6/-12/-18dB>:** Cycles DAC Output Trim sensitivity attenuation.
+14. **14. Subsonic:<On/Off>:** Toggles 1st-order `18 Hz` Subsonic / DC Blocker HPF.
+15. **15. DynBass:<On/Off>:** Toggles envelope-controlled `90 Hz` Dynamic Bass.
+16. **16. Input:<Source>:** Cycles `USB DAC` $\rightarrow$ `Tone Generator` $\rightarrow$ `Frequency Sweep`.
+17. **17. Save to DAC:** Commits active slot, dynamics, global harmonics (`harm_cfg_v1`), and DSP Pro (`dsp_pro_v1`) to persistent DAC flash.
+18. **18. Exit Menu:** Closes menu and returns to Playback Mode.
 
 #### 4. On-Device EQ Adjust Mode (Live Digit-by-Digit PEQ Tuner)
 Triggered by selecting **"1. Live EQ Adjust"** from the Main Menu. Allows comprehensive, standalone tuning of the parametric equalizer without needing a PC or companion app:
@@ -299,7 +305,7 @@ Triggered by selecting **"1. Live EQ Adjust"** from the Main Menu. Allows compre
 #### Playback Mode (Default Dashboard)
 ```
   0,0 ┌────────────────────────────────────────────────────────┐ 127,0
-      │ [USB DAC] 48.0k 24b                             V: 80% │ Header (y=0..10)
+      │ [USB] 48.0k 24b                                 V: 80% │ Header (y=0..10)
    12 ├────────────────────────────────────────────────────────┤
       │                   ASCENDANCE Hi-Fi                     │
       │                        USB DAC                         │ Dynamic Body
@@ -333,7 +339,7 @@ Triggered by selecting **"1. Live EQ Adjust"** from the Main Menu. Allows compre
       │ Q   :  0 1 . 4 1                                       │ Q factor digits
       │ < >:Move  Turn:0-9                                     │ Status hint (y=42..49)
    51 ├────────────────────────────────────────────────────────┤
-      │ [+B]  [-B]  [SAVE] [EXIT]                              │ Action Toolbar (y=53..63)
+      │ [+B] [-B] [SAVE] [EXIT]                                │ Action Toolbar (y=53..63)
   127 └────────────────────────────────────────────────────────┘ 127,63
 ```
 *(Note: The `[TYPE]` field cycles across all 8 filter types: `[BYP ]`, `[PEAK]`, `[L-SH]`, `[H-SH]`, `[HPF ]`, `[LPF ]`, `[NTCH]`, `[BPF ]`.)*
@@ -342,9 +348,9 @@ Triggered by selecting **"1. Live EQ Adjust"** from the Main Menu. Allows compre
 
 ## 6. Driverless WebHID Browser Tuner & PWA
 
-Location: [`tools/webhid_tuner/`](../../tools/webhid_tuner/) (`src/`, `public/manifest.json`, `public/sw.js`, `public/icon.svg`, Vite + React single-file build to `dist/index.html`).
+Location: [`tools/webhid_tuner/`](../../tools/webhid_tuner/) (`src/`, `public/manifest.json`, `public/sw.js`, `public/icon.svg`, Vite + React + `esbuild` single-file build to `dist/index.html`).
 
-The live tuner operates without drivers, native software installations, or cloud dependencies, running directly inside Google Chrome, Microsoft Edge, Brave, Opera, or Android Chrome via the standard **WebHID API** (`navigator.hid`), with installable PWA support when served over HTTPS/`localhost`.
+The live tuner operates without drivers, native software installations, or cloud dependencies, running directly inside Google Chrome, Microsoft Edge, Brave, Opera, or Desktop Chromium via the standard **WebHID API** (`navigator.hid`), with installable PWA support when served over HTTPS/`localhost`.
 
 ```
  ┌─────────────────────────────────────────────────────────────────────────────┐
@@ -359,9 +365,9 @@ The live tuner operates without drivers, native software installations, or cloud
 ```
 
 * **Frequency Response Visualizer:** HTML5 Canvas interactive graph with Magnitude (`dB`), Phase (`-180°..+180°`), Group Delay (`ms`), draggable nodes, and mouse-wheel Q factor adjustment.
-* **Dual-Mono L/R, A/B Toggle, Channel Matrix & Crossfeed:** Linked Stereo or independent Left/Right tuning, transient A/B Bypass (`0x08`), **Custom Channel Matrix** (`0x13`), **Headphone Crossfeed (Chu Moy)**, **Dynamics & FIR Impulse Filter**, **Bass Enhancer & Harmonic Exciter** (`0x0E`), and Equalizer APO `.txt` / `.json` import & export.
-* **`WEBHID_CMD_SET_HARMONICS` (`0x0E`) & `0xFD` `reserved[20..27]`:** In a 64-byte `0x4551` LE packet, `byte 3` carries `flags` (`bit 0 = bass_enabled`, `bit 1 = exciter_enabled`, `bits 2..3 = exciter_mode` `0=Tube, 1=Tape, 2=Air`), `byte 4` = `bass_amount_pct` (`0..100`), `byte 5` = `exciter_amount_pct` (`0..100`), `bytes 6..7` = `bass_freq_hz` (`uint16` LE, `50..150`), and `bytes 10..11` = `exciter_freq_hz` (`uint16` LE, `1500..8000`); golden vector: `51 45 0E 07 3C 23 5A 00 00 00 94 11` (followed by 52 zero bytes). In `0xFD` extended-state telemetry, `reserved[20..27]` mirrors `flags`, `bass_amount_pct`, `exciter_amount_pct`, `bass_freq_hz` LE, `exciter_freq_hz` LE, and `0`.
-* **Bidirectional Synchronization:** Automatically syncs hardware state (`num_bands`, active preset slot & name, Dual-Mono flags, mixer state, dynamics/FIR/power settings, Bass Enhancer & Harmonic Exciter state, sample rate) upon USB connection and on OLED menu toggles.
+* **Dual-Mono L/R, A/B Toggle, Channel Matrix & Crossfeed:** Linked Stereo or independent Left/Right tuning, transient A/B Bypass (`0x08`), **Custom Channel Matrix** (`0x13`), 4-level **BS2B Headphone Crossfeed**, **Dynamics & FIR Impulse Filter**, **Bass Enhancer, Dynamic Bass & Harmonic Exciter** (`0x0E` / `0x0F`), and Equalizer APO `.txt` / `.json` import & export.
+* **`WEBHID_CMD_SET_HARMONICS` (`0x0E`) & `0xFD` `reserved[20..27]`:** In a 64-byte `0x4551` LE packet, `byte 3` carries `flags` (`bit 0 = bass_enabled`, `bit 1 = exciter_enabled`, `bits 2..3 = exciter_mode` `0=Tube, 1=Tape, 2=Air`), `byte 4` = `bass_amount_pct` (`0..100`), `byte 5` = `exciter_amount_pct` (`0..100`), `bytes 6..7` = `bass_freq_hz` (`uint16` LE, `50..150`), and `bytes 10..11` = `exciter_freq_hz` (`uint16` LE, `1500..8000`); golden vector: `51 45 0E 07 3C 23 5A 00 00 00 94 11` (followed by 52 zero bytes). In `0xFD` extended-state telemetry, `reserved[20..27]` mirrors `flags`, `bass_amount_pct`, `exciter_amount_pct`, `bass_freq_hz` LE, `exciter_freq_hz` LE, and `auto_att_x10`, while `reserved[28..31]` mirrors DSP Pro (`0x0F`).
+* **Bidirectional Synchronization:** Automatically syncs hardware state (`num_bands`, active preset slot & name, Dual-Mono flags, mixer state, dynamics/FIR/power settings, Bass Enhancer, Dynamic Bass, Harmonic Exciter, Output Trim, sample rate) upon USB connection and on OLED menu toggles.
 
 ---
 
@@ -371,10 +377,10 @@ The firmware utilizes both cores of the ESP32-S3 to separate hard real-time audi
 
 | Core ID | Task Name | Function | Stack Budget | Priority | Execution Model |
 | :---: | :--- | :--- | :---: | :---: | :--- |
-| **Core 0** | `tinyusb_task` | TinyUSB device stack event loop | 4,096 B | 5 | Event-driven (blocking on USB D+/D- interrupts) |
-| **Core 0** | `ctrl_disp` | User controls dispatcher & NVS commit | 4,096 B | 4 | Event-driven (blocking on `s_ctrl_queue`) |
-| **Core 0** | `oled_ui_task` | SSD1306 I2C framebuffer rendering | 4,096 B | 2 | Periodic (10 FPS non-blocking refresh) |
+| **Core 0** | `tinyusb_task` | TinyUSB device stack event loop | 6,144 B | 5 | Event-driven (blocking on USB D+/D- interrupts) |
+| **Core 0** | `ctrl_disp` | User controls dispatcher & NVS commit | 6,144 B | 4 | Event-driven (blocking on `s_ctrl_queue`) |
 | **Core 0** | `controls_task` | Rotary encoder poll & button debounce | 3,072 B | 3 | Periodic (50 Hz / 20 ms poll loop) |
+| **Core 0** | `oled_ui_task` | SSD1306 I2C framebuffer rendering & FFT | 4,096 B | 2 | Periodic (10 FPS non-blocking refresh) |
 | **Core 1** | `audio_dsp_task` | **Real-Time DSP audio generator & I2S DMA** | **8,192 B** | **10** | **Continuous real-time stream loop (`CONFIG_FREERTOS_HZ=1000`)** |
 
 ---
@@ -385,9 +391,9 @@ When writing or refactoring C code for this repository, AI agents MUST strictly 
 
 1. **Octal PSRAM Pin Protection (FATAL):** Never allocate, reconfigure, or route signals to `GPIO 33, 34, 35, 36, 37`. These pins are dedicated to the Octal PSRAM bus (`APS6404L`). Accessing them triggers an unrecoverable `Cache disabled but cached memory region accessed` kernel panic.
 2. **Core 1 Isolation for Audio DSP:** The real-time audio loop (`audio_dsp_task`, biquad calculations, I2S DMA feeding) must execute strictly on **Core 1** at high priority (Priority 10). Never run non-deterministic tasks (USB stack, NVS flash commits, display I/O) on Core 1.
-3. **Zero Dynamic Allocation in Audio Loops:** Never call `malloc()`, `calloc()`, or `realloc()` inside `audio_dsp_task` or `peq_dsp_process_interleaved_s24_to_s32()` / `s16_to_s32()` / `s16()`. Pre-allocate all processing delay/crossover/oversampling states in static internal DIRAM and allocate the 4096-point waveshaper LUTs once in Octal PSRAM (`MALLOC_CAP_SPIRAM`) during `peq_dsp_init()`.
+3. **Zero Dynamic Allocation in Audio Loops:** Never call `malloc()`, `calloc()`, or `realloc()` inside `audio_dsp_task` or `peq_dsp_process_interleaved_s24_to_s32()` / `s16_to_s32()` / `s16()`. Pre-allocate all processing delay, FIR, crossover, oversampling, and NVS staging states in static internal DIRAM/BSS (waveshapers run pure-FPU with zero PSRAM traffic).
 4. **Saturation Clamping:** All floating-point DSP output samples must be clamped to signed 24-bit full-scale bounds (`[-8388608.0f, 8388607.0f]`) before shifting MSB-aligned into 32-bit I2S slots (`int32_t`).
-5. **Click-Free Coefficient Updates:** Never swap biquad filter coefficients instantaneously during playback. Always invoke the 15 ms double-buffered linear crossfade engine to avoid audible clicks.
-6. **Flash Wear Protection:** Never write to NVS flash inside real-time control loops or WebHID slider dragging callbacks. All live adjustments (`0x02`, `0x03`, `0x08`, `0x09`, `0x0B`, `0x0C`, `0x0E`, `0x13`) must remain volatile in SRAM, reserving NVS v3 (`peq_slot_0..7`, `nvs_meta_v3`, `fir_taps_l`/`r`, and `harm_cfg_v1`) writes for explicit user commit commands.
-7. **Hardware Soft-Mute Protocol:** Always pull `GPIO 7 LOW` before altering I2S clock dividers, switching audio sample rates, or transitioning audio sources. Hold mute for at least 15 ms, reconfigure the pipeline, and hold for 15 ms after unmuting.
+5. **Click-Free Coefficient Updates:** Never swap biquad, FIR, matrix, or harmonic parameters instantaneously during playback. Always route live changes through `s_peq_lock` staging and Core 1's 15 ms double-buffered linear crossfade engine to avoid audible clicks.
+6. **Flash Wear Protection:** Never write to NVS flash inside real-time control loops or WebHID slider dragging callbacks. All live adjustments (`0x02`, `0x03`, `0x08`, `0x09`, `0x0B`, `0x0C`, `0x0E`, `0x0F`, `0x13`) must remain volatile in SRAM, reserving NVS v3 (`peq_slot_0..7`, `nvs_meta_v3`, `fir_taps_l`/`r`, `harm_cfg_v1`, and `dsp_pro_v1`) writes for explicit user commit commands.
+7. **Hardware Soft-Mute Protocol:** Always pull `GPIO 7 LOW` (`>= 15 ms`) before disabling I2S, altering I2S clock dividers, switching audio sample rates, or transitioning audio sources, and release via atomic mute-reason tracking.
 8. **I2S Master Clock Synthesizer:** Do NOT configure an external MCLK GPIO on the ESP32-S3. The GY-PCM5102A hardware board has its `SCK` jumper tied to `L` (GND) to utilize its internal low-jitter PLL derived directly from BCK (GPIO 6).

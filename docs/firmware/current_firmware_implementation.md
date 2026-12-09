@@ -29,8 +29,8 @@ The firmware implements **Schematic 2 (`docs/schematics/DSP+DAC+SCREEN.svg`)**, 
  │ Core 1 (Real-Time Audio DSP Subsystem)                                      │
  │   • Safe Zero-Pop Sample-Rate Reclocking (44.1 / 48.0 kHz)                  │
  │   • 1-to-10 Band Dual-Mono L/R PEQ (8 RBJ Biquad Topologies) + Loudness     │
- │   • `esp-dsp` FIR Impulse Filter + PSRAM-LUT Bass & Tube/Tape/Air Exciter   │
- │   • 2x2 Channel Matrix & 3-Level Chu Moy Headphone Crossfeed                │
+ │   • `esp-dsp` FIR Impulse Filter + Pure-FPU Bass & 2x Tube/Tape/Air Exciter │
+ │   • 2x2 Channel Matrix & 4-Level BS2B Headphone Crossfeed                   │
  │   • 15 ms Click-Free Crossfader + Preamp-Normalized Instant A/B Bypass      │
  │   • -0.5 dBFS Lookahead Limiter + 24-bit Clamp -> 32-bit I2S MSB            │
  │   • Master I2S0 DMA Audio Pipeline (32-bit Stereo Slots)                    │
@@ -180,7 +180,7 @@ When parameters, channel mode, matrix/crossfeed, or A/B bypass state change:
 ### 4.5 Psychoacoustic Bass Enhancer, Dynamic Bass & Harmonic Exciter
 * **C API & Clamped Ranges ([`main/dsp/dsp_peq.h`](../../main/dsp/dsp_peq.h)):** Configured via `peq_dsp_set_harmonics_cfg()` / `peq_dsp_get_harmonics_cfg()` (`PEQ_EXCITER_TUBE = 0`, `PEQ_EXCITER_TAPE = 1`, `PEQ_EXCITER_AIR = 2`, amounts `0..100%`, Bass cutoff `50..150 Hz`, Exciter cutoff `1500..8000 Hz`) and `peq_dsp_set_pro_cfg()` (Dynamic Bass enable + `0..100%` amount).
 * **Signal Chain Placement:** Executes on Core 1 **after** Stage 1 (PEQ + Equal Loudness) and Stage 2 (`esp-dsp` FIR Impulse Filter), and **before** Stage 3 (`2×2` Channel Matrix & 4-level BS2B Crossfeed $\rightarrow$ `18 Hz` Subsonic HPF $\rightarrow$ Master Volume & Output Trim $\rightarrow$ `-0.5 dBFS` Lookahead Limiter $\rightarrow$ 24-bit TPDF dither & clamp).
-* **Pure-FPU Waveshapers & Static DIRAM State:** Both Bass Enhancer (`2f + 3f`, 1× rate after `50..150 Hz` Butterworth LPF) and Harmonic Exciter (`Tube / Tape / Air`, Aphex-style fundamental-subtracted with static internal DIRAM `2×` polyphase half-band oversampling at `44.1 / 48.0 kHz`) run entirely in Core 1 FPU registers with zero PSRAM LUT lookups or heap allocations.
+* **Pure-FPU Waveshapers & Static DIRAM State:** Both Bass Enhancer (`2f + 3f`, 1× rate after `50..150 Hz` Butterworth LPF) and Harmonic Exciter (`Tube / Tape / Air`, Aphex-style fundamental-subtracted with static internal DIRAM `2×` polyphase half-band oversampling at `44.1 / 48.0 kHz`) run entirely in Core 1 FPU registers with zero external PSRAM traffic or heap allocations.
 * **Dynamic Bass (Envelope-Controlled Sub-Bass):** Runs a `90 Hz` 2nd-order Butterworth LPF with `5 ms` attack / `120 ms` release envelope follower and `20 ms` gain smoother that boosts quiet/moderate sub-bass (up to `+6 dB` at `100%`) and ducks smoothly above `-18 dBFS` toward `-3 dBFS`, with zero-CPU bypass when disabled and true-dry gating during A/B Bypass.
 * **Click-Free 15 ms Crossfade & A/B Bypass:** Parameter changes stage from Core 0 under `portMUX_TYPE` (`s_peq_lock`) and crossfade wet/dry smoothly on Core 1 over `15 ms`; `ab_bypass == true` (`0x08`) fades Dynamic Bass and both harmonic stages to dry bypass over `15 ms`.
 
@@ -314,10 +314,10 @@ Location: [`tools/webhid_tuner/`](../../tools/webhid_tuner/) (`src/`, `public/ma
 * **Interactive HTML5 Canvas Response, Phase & Group Delay Graph:**
   - **Frequency Response Visualizer:** Computes cascaded complex transfer function magnitude (`dB`), Phase (`-180°..+180°`), and Group Delay (`ms`) across all 8 filter topologies (`0..7`).
   - **Draggable Nodes, Wheel Q, Double-Click:** Drag center frequency ($20\text{ Hz}\dots 20\text{ kHz}$) & gain ($-24.0\dots +12.0\text{ dB}$), scroll for `Q` ($0.10\dots 10.00$), double-click to reset or add bands.
-* **Dual-Mono L/R PEQ, A/B Toggle, Channel Matrix & Crossfeed:** Switch between Linked Stereo and Left/Right tabs, toggle Preamp-Normalized A/B Bypass (`0x08`), adjust Balance, M/S Stereo Width (`0–200%`), **Custom Channel Matrix**, and **Headphone Crossfeed (Chu Moy)** (`Off/Low/High`).
+* **Dual-Mono L/R PEQ, A/B Toggle, Channel Matrix & Crossfeed:** Switch between Linked Stereo and Left/Right tabs, toggle Preamp-Normalized A/B Bypass (`0x08`), adjust Balance, M/S Stereo Width (`0–200%`), **Custom Channel Matrix**, and 4-level **BS2B Headphone Crossfeed** (`Off / Chu Moy / Jan Meier / J. Meier`).
 * **Dynamics, Harmonics, FIR Impulse Filter & Power Settings:** Configure **True-Peak Limiter**, **Equal Loudness (ISO 226)**, **Bass Enhancer** (`0–100%`, `50–150 Hz`) & **Harmonic Exciter** (`Tube Warmth / Tape / Air Sheen`, `0–100%`, `1.5–8.0 kHz` via `0x0E` with `0xFD` `reserved[20..27]` telemetry), **FIR Impulse Filter** (`.txt` / `.csv` / `.wav`), **OLED Screen View**, **Auto-Mute on Silence**, and **OLED Auto-Dim & Sleep**.
 * **Equalizer APO / AutoEQ `.txt` & `.json` Import/Export:** Imports/exports standard Equalizer APO filter files (`PK`, `LSC`, `HSC`, `HPQ`, `LPQ`, `NO`, `BP`) and full Dual-Mono/Matrix JSON backups.
-* **Live Preview Tuning:** Streams live updates in volatile memory with **0 flash wear**; commits to NVS (`nvs_meta_v3` / `peq_slot_0..7` / `harm_cfg_v1`) only on explicit **Save to DAC**.
+* **Live Preview Tuning:** Streams live updates in volatile memory with **0 flash wear**; commits to NVS (`nvs_meta_v3` / `peq_slot_0..7` / `harm_cfg_v1` / `dsp_pro_v1`) only on explicit **Save to DAC**.
 
 ---
 
@@ -325,8 +325,8 @@ Location: [`tools/webhid_tuner/`](../../tools/webhid_tuner/) (`src/`, `public/ma
 
 * **Build Tool:** ESP-IDF v6.1 (`idf.py build`).
 * **Automated CI & Releases:**
-  - [`.github/workflows/build.yml`](../../.github/workflows/build.yml): Builds ESP32-S3 firmware inside `espressif/idf:v6.1`, generates `ASCENDANCE_merged.bin`, reports `idf.py size` / `size-components` / `size-files` in the job summary, uploads firmware + `ASCENDANCE.map` artifacts, runs Vitest & Vite single-file build (`dist/index.html`) for `tools/webhid_tuner`, validates the compiled script via `node --check`, and uploads `ascendance-webhid-tuner`.
-  - [`.github/workflows/release.yml`](../../.github/workflows/release.yml): Builds tagged firmware images, Android APK, and single-file WebHID tuner HTML (`dist/index.html`) into a GitHub Release on `v*` tags.
+  - [`.github/workflows/build.yml`](../../.github/workflows/build.yml): Builds ESP32-S3 firmware inside `espressif/idf:v6.1`, generates `ASCENDANCE_merged.bin`, reports `idf.py size` / `size-components` / `size-files` in the job summary, uploads firmware + `ASCENDANCE.map` artifacts, runs Vitest & `esbuild` single-file build (`dist/index.html`) for `tools/webhid_tuner`, validates the compiled script via `node --check`, and uploads `ascendance-webhid-tuner`.
+  - [`.github/workflows/release.yml`](../../.github/workflows/release.yml): Builds tagged firmware images, Android APK (with `testDebugUnitTest` & `lintDebug`), and single-file WebHID tuner HTML (`dist/index.html` with `node --check`) into a GitHub Release on `v*` tags.
 * **Compiler Flags (`CMakeLists.txt`) & RTOS Config (`sdkconfig.defaults`):**
   ```cmake
   CFG_TUD_AUDIO=1
@@ -341,9 +341,9 @@ Location: [`tools/webhid_tuner/`](../../tools/webhid_tuner/) (`src/`, `public/ma
   CFG_TUD_AUDIO_FUNC_1_N_CHANNELS_RX=2
   ```
   - `sdkconfig.defaults`: Enables `CONFIG_FREERTOS_HZ=1000` (1 ms OS ticks) and `CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192` alongside 16 MB Flash and 8 MB Octal PSRAM.
-  - `audio_dsp_task` (Core 1, Priority 10): 8,192 B stack with static BSS PCM buffers (`s_usb_raw_buf`, `s_synth_s16_buf`, `s_dsp_s32_buf`) reading from the `12,288 B` `DRAM_ATTR` C11 `_Atomic` SPSC ring buffer; `ctrl_disp` (Core 0, Priority 4): 6,144 B stack; `audio/audio_i2s.c` startup chime/write buffers reside in static BSS.
+  - `audio_dsp_task` (Core 1, Priority 10): 8,192 B stack with static BSS PCM buffers (`s_usb_raw_buf`, `s_synth_s16_buf`, `s_dsp_s32_buf`) reading from the `12,288 B` `DRAM_ATTR` C11 `_Atomic` SPSC ring buffer; `tinyusb_task` (Core 0, Priority 5): 6,144 B stack; `ctrl_disp` (Core 0, Priority 4): 6,144 B stack; NVS staging & `audio/audio_i2s.c` startup chime/write buffers reside in static BSS.
 * **Flash Command (over COM UART port `/dev/ttyACM0`):**
   ```bash
   idf.py -p /dev/ttyACM0 flash monitor
   ```
-* **Verification Status:** Verified on `v0.5.0` across ESP-IDF v6.1 CI (`build.yml`), Android Companion CI (`android.yml`), WebHID Vitest + `esbuild` single-file bundle, shared `docs/protocol/hid_vectors.json` golden tests, and physical ESP32-S3 + PCM5102A + SSD1306 hardware.
+* **Verification Status:** Verified on `v0.5.3` across ESP-IDF v6.1 CI (`build.yml`), Android Companion CI (`android.yml`), WebHID Vitest + `esbuild` single-file bundle, shared `docs/protocol/hid_vectors.json` golden tests, and physical ESP32-S3 + PCM5102A + SSD1306 hardware.

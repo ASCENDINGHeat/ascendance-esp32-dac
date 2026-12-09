@@ -5,11 +5,13 @@ on:
     branches: [ "main", "dev", "staging" ]
     paths:
       - 'tools/android_companion/**'
+      - 'docs/protocol/hid_vectors.json'
       - '.github/workflows/android.yml'
   pull_request:
     branches: [ "main", "dev", "staging" ]
     paths:
       - 'tools/android_companion/**'
+      - 'docs/protocol/hid_vectors.json'
       - '.github/workflows/android.yml'
   workflow_dispatch:
 

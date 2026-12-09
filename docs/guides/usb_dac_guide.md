@@ -215,25 +215,26 @@ typedef enum {
     WEBHID_CMD_SET_POWER_CFG      = 0x0C,  // Set Auto-Mute on Silence sec & OLED Auto-Dim sec
     WEBHID_CMD_FACTORY_RESET_SLOT = 0x0D,  // Reset specific slot (0..7) to Reference Flat + "Slot N"
     WEBHID_CMD_SET_HARMONICS      = 0x0E,  // Configure Bass Enhancer & Tube/Tape/Air Harmonic Exciter
-    WEBHID_CMD_SET_MIXER          = 0x13,  // 2x2 Channel Matrix & Chu Moy Crossfeed configuration
+    WEBHID_CMD_SET_DSP_PRO        = 0x0F,  // Configure TPDF Dither, Subsonic, Vol Taper, DynBass, Auto-Preamp & Trim
+    WEBHID_CMD_SET_MIXER          = 0x13,  // 2x2 Channel Matrix & 4-Level BS2B Crossfeed configuration
     WEBHID_CMD_UPLOAD_FIR_CHUNK   = 0x14   // Stream float32 FIR impulse chunks (up to 12 floats/report)
 } webhid_cmd_t;
 
 typedef struct __attribute__((packed)) {
     uint16_t magic;         // WEBHID_MAGIC_16 (0x4551) [bytes 0..1]
     uint8_t  cmd;           // webhid_cmd_t             [byte 2]
-    uint8_t  band_idx;      // Band/slot/toggle/sub arg (or harmonics flags) [byte 3]
+    uint8_t  band_idx;      // Band/slot/toggle/sub arg (or harmonics/pro flags) [byte 3]
     uint8_t  filter_type;   // 0=Bypass..7=BPF (or int8 balance / loudness / bass_amount_pct) [byte 4]
     uint8_t  enabled;       // 1=Active, 0=Bypass (or width_pct / dynamics flags / exciter_amount_pct) [byte 5]
     uint16_t freq_hz;       // 20..20000 Hz (or crossfeed / auto_mute_sec / fir_total / bass_freq_hz) [bytes 6..7]
     int16_t  gain_db_x10;   // e.g. +35 = +3.5 dB (or oled_dim_sec)                   [bytes 8..9]
     uint16_t q_x100;        // e.g. 141 = 1.41 (or fir_taps_l / fir_offset / exciter_freq_hz) [bytes 10..11]
-    uint8_t  reserved[52];  // bytes 12..63: metadata, slot name UTF-8, matrix, FIR floats, or 0xFD harmonics mirror
+    uint8_t  reserved[52];  // bytes 12..63: metadata, slot name UTF-8, matrix, FIR floats, or 0xFD harmonics/DSP Pro mirror
 } webhid_peq_packet_t;
 ```
 
 #### `WEBHID_CMD_SET_HARMONICS` (`0x0E`) & `0xFD` Telemetry Extension
-`WEBHID_CMD_SET_HARMONICS` (`0x0E`) updates the global **Psychoacoustic Bass Enhancer** and **Tube/Tape/Air Harmonic Exciter** in volatile RAM with a `15 ms` click-free wet/dry crossfade (persisted only on explicit save under global NVS key `"harm_cfg_v1"`, struct `peq_harm_nvs_v1_t`, with CRC32 + `memcmp` delta verification). Signal processing runs on Core 1 after PEQ/Loudness and FIR filtering (and before the 2×2 Matrix, Volume/Output Trim, Lookahead Limiter, and 24-bit clamp) using precomputed 4096-point `float32` PSRAM LUTs (`MALLOC_CAP_SPIRAM`, with static internal DIRAM filter/oversampling states) and `2×` polyphase half-band oversampling at `44.1 / 48.0 kHz`; engaging `ab_bypass == true` (`0x08`) smoothly crossfades Dynamic Bass and both harmonic stages to dry bypass over `15 ms`. Upon receiving `0x0E`, the firmware clamps inputs and broadcasts an updated `0xFD` (`WEBHID_REPORT_SUB_EXT_STATE`) report.
+`WEBHID_CMD_SET_HARMONICS` (`0x0E`) updates the global **Psychoacoustic Bass Enhancer** and **Tube/Tape/Air Harmonic Exciter** in volatile RAM with a `15 ms` click-free wet/dry crossfade (persisted only on explicit save under global NVS key `"harm_cfg_v1"`, struct `peq_harm_nvs_v1_t`, with CRC32 + `memcmp` delta verification). Signal processing runs on Core 1 after PEQ/Loudness and FIR filtering (and before the 2×2 Matrix, Volume/Output Trim, Lookahead Limiter, and 24-bit clamp) using pure Core 1 FPU-register waveshapers (`1×` Bass Enhancer + `2×` polyphase half-band oversampled Aphex-style Exciter with static internal DIRAM filter/oversampling states and zero PSRAM traffic); engaging `ab_bypass == true` (`0x08`) smoothly crossfades FIR, Dynamic Bass, and both harmonic stages to dry bypass over `15 ms`. Upon receiving `0x0E`, the firmware clamps inputs and broadcasts an updated `0xFD` (`WEBHID_REPORT_SUB_EXT_STATE`) report.
 
 | Byte Offset | `webhid_peq_packet_t` Member | `0x0E` Command Field | Valid Range / Encoding |
 | :---: | :--- | :--- | :--- |
@@ -255,11 +256,11 @@ typedef struct __attribute__((packed)) {
   * `reserved[22]` = `exciter_amount_pct` (`0..100`)
   * `reserved[23..24]` = `bass_freq_hz` (`uint16` LE, `50..150`)
   * `reserved[25..26]` = `exciter_freq_hz` (`uint16` LE, `1500..8000`)
-  * `reserved[27]` (byte `39`) = `auto_att_x10` (`uint8`, live Auto-Preamp headroom attenuation in `0.1 dB` units; `0x0B` bit `0x04` enables Auto-Preamp, `0xFD` `reserved` flags bit `0x40` mirrors active state)
-  * `reserved[28..31]` (bytes `40..43`) = **`v0.5.0` DSP Pro Telemetry Mirror** (`dsp_pro_version = 1` in byte `40`, `pro_flags` in byte `41`, `dynamic_bass_amount_pct` `0..100` in byte `42`, `oled_view_ext` `0..4` in byte `43`)
+  * `reserved[27]` (byte `39`) = `auto_att_x10` (`uint8`, live Auto-Preamp headroom attenuation in `0.1 dB` units; `0x0B` bit `0x04` and `0x0F` bit `0x10` enable Auto-Preamp, `0xFD` `reserved` flags bit `0x40` & `pro_flags` bit `0x10` mirror active state)
+  * `reserved[28..31]` (bytes `40..43`) = **DSP Pro Telemetry Mirror** (`dsp_pro_version = 1` in byte `40`, `pro_flags` in byte `41`, `dynamic_bass_amount_pct` `0..100` in byte `42`, `oled_view_ext` `0..4` in byte `43`)
 
 #### `WEBHID_CMD_SET_DSP_PRO` (`0x0F`) & `dsp_pro_v1` Persistence
-`WEBHID_CMD_SET_DSP_PRO` (`0x0F`) configures `v0.5.0` DSP Pro controls in volatile RAM (persisted only on explicit save under global NVS key `"dsp_pro_v1"` with CRC32 + `memcmp` delta verification):
+`WEBHID_CMD_SET_DSP_PRO` (`0x0F`) configures DSP Pro controls in volatile RAM (persisted only on explicit save under global NVS key `"dsp_pro_v1"` with CRC32 + `memcmp` delta verification):
 * `byte 3` (`pro_flags`): `bit 0 = tpdf_dither_en`, `bit 1 = subsonic_18hz_en`, `bit 2 = vol_taper_log_en`, `bit 3 = dynamic_bass_en`, `bit 4 = auto_preamp_en`, `bits 5..6 = output_trim_level` (`0 = 0 dB`, `1 = -6 dB`, `2 = -12 dB`, `3 = -18 dB`).
 * `byte 4`: `dynamic_bass_amount_pct` (`0..100`).
 * `byte 5`: `oled_view` (`0=Classic`, `1=EQ Curve`, `2=VU`, `3=Split`, `4=32-Band FFT Spectrum`, or `0xFF` unchanged).
@@ -417,13 +418,13 @@ class UsbDacTuner {
 >   * **Draggable Control Nodes:** Direct manipulation of band center points across all **8 RBJ filter topologies** (`Bypass`, `Peaking`, `Low Shelf`, `High Shelf`, `High Pass`, `Low Pass`, `Notch`, `Band Pass`) plus optional Phase (`-180°..+180°`) and Group Delay (`ms`) traces.
 >   * **Mouse Wheel / Scroll Q Adjustment & Double-Click Actions:** Scroll to adjust `Q` (`0.10..10.00`) with `-3 dB` guides; double-click node to reset gain or empty canvas to add a band.
 > * **Dual-Mono L/R PEQ & Preamp-Normalized A/B Toggle:** Switch between **Linked Stereo** and independent **Left / Right** 10-band curves, or toggle **A/B Bypass** (`0x08`) transiently over 15 ms crossfade.
-> * **Channel Matrix & Headphone Crossfeed:** Stereo, Mono Mix, L-Only, R-Only, Swap L/R, Mid-Side Width (`0–200%`), L/R Balance, **Custom Channel Matrix**, and 3-level **Headphone Crossfeed (Chu Moy)** (`Off / Low / High`).
+> * **Channel Matrix & Headphone Crossfeed:** Stereo, Mono Mix, L-Only, R-Only, Swap L/R, Mid-Side Width (`0–200%`), L/R Balance, **Custom Channel Matrix**, and 4-level **BS2B Headphone Crossfeed** (`Off / Chu Moy / Jan Meier / J. Meier`).
 > * **Bass Enhancer & Harmonic Exciter:** Psychoacoustic **Bass Enhancer** (`0–100%`, `50–150 Hz`) and **Harmonic Exciter** (`Tube Warmth / Tape / Air Sheen`, `0–100%`, `1.5–8.0 kHz`) via `0x0E` with `0xFD` `reserved[20..27]` telemetry sync.
 > * **Equalizer APO / AutoEQ Import & Export:** One-click `.txt` (APO syntax) and `.json` snapshot import/export with clamped `Freq` (`20..20,000 Hz`), `Gain` (`-24.0..+12.0 dB`), `Q` (`0.10..10.00`), and `Preamp` (`-12.0..0.0 dB`).
-> * **60 FPS Live Preview Tuning & DAC Preset Storage:** Streams live updates in volatile memory with **0 flash wear**; commits Dual-Mono, Matrix, Dynamics (`nvs_meta_v3` / `peq_slot_0..7`), and global Harmonics (`harm_cfg_v1`) via explicit **Save to DAC** with CRC32 and delta checks.
+> * **60 FPS Live Preview Tuning & DAC Preset Storage:** Streams live updates in volatile memory with **0 flash wear**; commits Dual-Mono, Matrix, Dynamics (`nvs_meta_v3` / `peq_slot_0..7`), global Harmonics (`harm_cfg_v1`), and DSP Pro (`dsp_pro_v1`) via explicit **Save to DAC** with CRC32 and delta checks.
 >
 > **Native Android Companion App (`tools/android_companion/`):**  
-> Because Android Chrome does not implement the WebHID API (`navigator.hid`), a native Kotlin + Jetpack Compose Android companion app (`com.ascendance.dac`, Android 8.0+) is provided in [`tools/android_companion/`](../../tools/android_companion/). It uses `android.hardware.usb.UsbManager` to claim **only USB control interface #2** (`EP 0x02 OUT` / `EP 0x82 IN`, `VID 0x303A` / `PID 0x4002`), keeping UAC 1.0 Audio Interfaces `0`/`1` free so Spotify/Tidal/Android audio continues uninterrupted while tuning Dual-Mono L/R PEQ, Channel Matrix & Crossfeed, **Bass Enhancer & Harmonic Exciter**, A/B Toggle, **DAC Presets (1–8)**, AutoEQ/APO `.txt`/`.json` profiles, **FIR Impulse Filters**, and an unlimited local phone profile library (plus **Offline Preview Mode**).
+> Because Android Chrome does not implement the WebHID API (`navigator.hid`), a native Kotlin + Jetpack Compose Android companion app (`com.ascendance.dac`, Android 8.0+) is provided in [`tools/android_companion/`](../../tools/android_companion/). It uses `android.hardware.usb.UsbManager` to claim **only USB control interface #2** (`EP 0x02 OUT` / `EP 0x82 IN`, `VID 0x303A` / `PID 0x4002`), keeping UAC 1.0 Audio Interfaces `0`/`1` free so Spotify/Tidal/Android audio continues uninterrupted while tuning Dual-Mono L/R PEQ, Channel Matrix & 4-level BS2B Crossfeed, **Bass Enhancer & Harmonic Exciter**, A/B Toggle, **DAC Presets (1–8)**, AutoEQ/APO `.txt`/`.json` profiles, **FIR Impulse Filters**, and an unlimited local phone profile library (plus **Offline Preview Mode**).
 
 ---
 
@@ -431,15 +432,15 @@ class UsbDacTuner {
 
 ### 6.1 Critical Invariants
 1. **Never Reconfigure GPIO 19 & 20:** When USB is enabled, GPIO 19 (`USB_D-`) and GPIO 20 (`USB_D+`) are locked to the internal USB-OTG PHY. Never assign I2S, I2C, or buttons to these pins.
-2. **Interrupt Context Rules:** Avoid blocking calls inside USB callbacks; enqueue PCM frames into TinyUSB's `16,384`-byte SW FIFO ringbuffer and defer Core 1 I2S reclocking cleanly via spinlock-guarded pending sample-rate flags.
-3. **Volatile Auditioning & Explicit Save Rule:** `tud_hid_set_report_cb` MUST update volatile SRAM state only on live commands (`0x02`, `0x03`, `0x08`, `0x09`, `0x0B`, `0x0C`, `0x0E`, `0x13`). Committing to NVS v3 (`peq_slot_0..7`, `nvs_meta_v3`, and global `harm_cfg_v1`) occurs ONLY on explicit `WEBHID_CMD_SAVE_TO_PRESET` (`0x05`) or explicit save triggers with CRC32 + `memcmp` delta checking.
+2. **Interrupt Context Rules:** Avoid blocking calls inside USB callbacks; drain ISO PCM packets into the `12,288 B` `DRAM_ATTR` C11 `_Atomic` SPSC ringbuffer and defer Core 1 I2S reclocking cleanly via atomic pending sample-rate flags.
+3. **Volatile Auditioning & Explicit Save Rule:** `tud_hid_set_report_cb` MUST update volatile SRAM state only on live commands (`0x02`, `0x03`, `0x08`, `0x09`, `0x0B`, `0x0C`, `0x0E`, `0x0F`, `0x13`). Committing to NVS v3 (`peq_slot_0..7`, `nvs_meta_v3`, `harm_cfg_v1`, and `dsp_pro_v1`) occurs ONLY on explicit `WEBHID_CMD_SAVE_TO_PRESET` (`0x05`) or explicit save triggers with CRC32 + `memcmp` delta checking.
 
 ### 6.2 Implementation Checklist
 Future AI agents tasked with maintaining or extending this USB DAC stack should follow this architecture:
 
 - [x] **Step 1:** Add `espressif/esp_tinyusb: "^2.3.0"` to `main/idf_component.yml`.
 - [x] **Step 2:** Configure root `CMakeLists.txt` & `sdkconfig.defaults`:
-  - Enable `CFG_TUD_AUDIO=1`, `CFG_TUD_AUDIO_FUNC_1_SAMPLE_RATE=48000`, `CFG_TUD_AUDIO_ENABLE_FEEDBACK_EP=1`, `EP_OUT_SZ_MAX=294` (fits ESP32-S3's `1,024`-byte shared DWC2 hardware FIFO at `860 B` total), `EP_OUT_SW_BUF_SZ=4096` (drained on Core 0 into a `12,288 B` `DRAM_ATTR` C11 SPSC ring buffer), `N_BYTES_PER_SAMPLE_RX=3`, `RESOLUTION_RX=24`, `CONFIG_FREERTOS_HZ=1000`, and `CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192`.
+  - Enable `CFG_TUD_AUDIO=1`, `CFG_TUD_AUDIO_FUNC_1_SAMPLE_RATE=48000`, `CFG_TUD_AUDIO_ENABLE_FEEDBACK_EP=1`, `EP_OUT_SZ_MAX=294` (fits ESP32-S3's `1,024`-byte shared DWC2 hardware FIFO at `860 B` total), `EP_OUT_SW_BUF_SZ=4704` (`16 × 294 B` = `784 × 6 B` frame-aligned, drained on Core 0 into a `12,288 B` `DRAM_ATTR` C11 SPSC ring buffer), `N_BYTES_PER_SAMPLE_RX=3`, `RESOLUTION_RX=24`, `CONFIG_FREERTOS_HZ=1000`, and `CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192`.
   - Set USB Device Vendor ID (`0x303A`), Product ID (`0x4002`), and Device Strings (`"Ascension Audio ESP32-S3 Hi-Fi DSP DAC"`).
 - [x] **Step 3:** Implement the Composite USB descriptor:
   - 1 AC (Audio Control) Interface (with Volume and Mute feature units).
