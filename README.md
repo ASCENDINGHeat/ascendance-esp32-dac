@@ -85,7 +85,7 @@ idf.py build
 idf.py -p /dev/ttyACM0 flash monitor
 ```
 
-* **CI Workflows:** [`.github/workflows/build.yml`](.github/workflows/build.yml) builds the ESP32-S3 firmware (`ASCENDANCE_merged.bin`, `ASCENDANCE.map`, size reports), [`.github/workflows/android.yml`](.github/workflows/android.yml) runs Android unit tests/lint/APK builds, and [`.github/workflows/release.yml`](.github/workflows/release.yml) publishes tagged release assets.
+* **CI Workflows:** [`.github/workflows/firmware.yml`](.github/workflows/firmware.yml) (`main` firmware builds & size reports), [`.github/workflows/webhid.yml`](.github/workflows/webhid.yml) (`main` WebHID Vitest & single-file bundle), [`.github/workflows/android.yml`](.github/workflows/android.yml) (`main` Android tests/lint/APK), [`.github/workflows/debug-suite.yml`](.github/workflows/debug-suite.yml) (non-`main` Debug Suite builds with 14-day artifact retention), and [`.github/workflows/release.yml`](.github/workflows/release.yml) (tagged release publishing).
 
 ---
 

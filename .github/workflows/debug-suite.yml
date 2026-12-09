@@ -1,0 +1,185 @@
+name: Build ASCENDANCE Debug Suite
+
+on:
+  push:
+    branches-ignore:
+      - "main"
+  workflow_dispatch:
+    inputs:
+      build_firmware:
+        description: 'Build Debug Firmware (ESP-IDF v6.1)'
+        type: boolean
+        default: true
+      build_webhid:
+        description: 'Build Debug WebHID Single-File Tuner'
+        type: boolean
+        default: true
+      build_android:
+        description: 'Build Debug Android Companion APK'
+        type: boolean
+        default: true
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-firmware-debug:
+    name: Build Debug Firmware (ESP32-S3 - ESP-IDF v6.1)
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.build_firmware }}
+    runs-on: ubuntu-latest
+    container:
+      image: espressif/idf:v6.1
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve Branch Artifact Suffix
+        id: meta
+        shell: bash
+        run: |
+          RAW_ENV="${GITHUB_REF_NAME}"
+          echo "env_slug=${RAW_ENV//\//-}" >> "$GITHUB_OUTPUT"
+
+      - name: Configure and Build Debug ESP-IDF Firmware
+        shell: bash
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          . /opt/esp/idf/export.sh
+          idf.py --version
+          idf.py -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.debug" set-target esp32s3
+          idf.py -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.debug" build
+          grep -q "^CONFIG_ASCENDANCE_DEBUG_SUITE=y" sdkconfig
+          (cd build && esptool.py --chip esp32s3 merge_bin -o ASCENDANCE_debug_merged.bin @flash_args)
+          ls -lh build/*.bin build/bootloader/*.bin build/partition_table/*.bin
+
+      - name: Firmware Size Summary
+        shell: bash
+        run: |
+          . /opt/esp/idf/export.sh
+          {
+            echo "### ESP32-S3 Debug Suite Firmware Size Report"
+            echo '```text'
+            idf.py size
+            echo '```'
+            echo "<details><summary>Component Size Breakdown (<code>idf.py size-components</code>)</summary>"
+            echo ""
+            echo '```text'
+            idf.py size-components
+            echo '```'
+            echo "</details>"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload Debug Firmware Binaries
+        uses: actions/upload-artifact@v4
+        with:
+          name: ascendance-debug-firmware-${{ steps.meta.outputs.env_slug }}
+          retention-days: 14
+          path: |
+            build/ASCENDANCE_debug_merged.bin
+            build/ASCENDANCE.bin
+            build/ASCENDANCE.elf
+            build/ASCENDANCE.map
+            build/bootloader/bootloader.bin
+            build/partition_table/partition-table.bin
+            build/flash_args
+          if-no-files-found: error
+
+  build-webhid-debug:
+    name: Build & Test Debug WebHID Tuner (VITE_DEBUG_SUITE=1)
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.build_webhid }}
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve Branch Artifact Suffix
+        id: meta
+        shell: bash
+        run: |
+          RAW_ENV="${GITHUB_REF_NAME}"
+          echo "env_slug=${RAW_ENV//\//-}" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: tools/webhid_tuner/package-lock.json
+
+      - name: Install, Test & Build Debug Single-File WebHID Tuner
+        working-directory: tools/webhid_tuner
+        env:
+          VITE_DEBUG_SUITE: '1'
+        run: |
+          npm ci
+          npm test
+          npm run build
+
+      - name: Validate Bundled JavaScript in dist/index.html
+        run: |
+          python3 - <<'EOF'
+          import re, subprocess, tempfile, pathlib
+          html = pathlib.Path("tools/webhid_tuner/dist/index.html").read_text(encoding="utf-8")
+          scripts = re.findall(r"<script[^>]*>(.*?)</script>", html, flags=re.DOTALL | re.IGNORECASE)
+          assert scripts, "No <script> block found in tools/webhid_tuner/dist/index.html"
+          for idx, js in enumerate(scripts, 1):
+              with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False) as tf:
+                  tf.write(js)
+                  path = tf.name
+              subprocess.run(["node", "--check", path], check=True)
+              print(f"Script block #{idx} syntax OK ({len(js)} chars)")
+          EOF
+
+      - name: Upload Debug WebHID Single-File Bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: ascendance-debug-webhid-${{ steps.meta.outputs.env_slug }}
+          retention-days: 14
+          path: tools/webhid_tuner/dist/index.html
+          if-no-files-found: error
+
+  build-android-debug:
+    name: Build & Test Debug Android Companion APK
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.build_android }}
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve Branch Artifact Suffix
+        id: meta
+        shell: bash
+        run: |
+          RAW_ENV="${GITHUB_REF_NAME}"
+          echo "env_slug=${RAW_ENV//\//-}" >> "$GITHUB_OUTPUT"
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Set up Android SDK & Gradle 8.11.1
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+
+      - name: Run Unit Tests, Lint & Assemble Debug APK
+        working-directory: tools/android_companion
+        run: |
+          if [ -n "${ANDROID_HOME:-}" ] && [ -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
+          fi
+          gradle testDebugUnitTest lintDebug assembleDebug --no-daemon
+
+      - name: Upload Debug APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ascendance-debug-android-${{ steps.meta.outputs.env_slug }}
+          retention-days: 14
+          path: tools/android_companion/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
