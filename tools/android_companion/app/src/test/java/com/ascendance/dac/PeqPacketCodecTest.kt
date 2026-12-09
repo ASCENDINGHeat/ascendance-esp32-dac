@@ -587,12 +587,19 @@ class PeqPacketCodecTest {
         assertEquals("🎧🎧🎧🎧", emojiTrunc)
         assertEquals(16, emojiTrunc.toByteArray(Charsets.UTF_8).size)
 
-        // 3-byte CJK code points: 5 chars (15 bytes) + 'A' (1 byte) = 16 bytes; trailing 'B' dropped cleanly
-        val cjkPkt = PeqPacketCodec.buildRenameSlot(2, "音楽スタジオAB")
-        val rawName = cjkPkt.copyOfRange(12, 28)
-        val decodedName = String(rawName, Charsets.UTF_8)
-        assertEquals("音楽スタジオA", decodedName)
-        assertFalse(decodedName.contains('\uFFFD'))
+        // 3-byte CJK code points: 6 chars (18 bytes) -> 5 chars (15 bytes + NUL); 5 chars + "AB" -> 16 bytes
+        val cjkOnlyPkt = PeqPacketCodec.buildRenameSlot(2, "音楽スタジオ")
+        val rawCjkOnly = cjkOnlyPkt.copyOfRange(12, 28)
+        val nulIdx = rawCjkOnly.indexOf(0.toByte())
+        assertEquals(15, nulIdx)
+        val decodedCjkOnly = String(rawCjkOnly, 0, nulIdx, Charsets.UTF_8)
+        assertEquals("音楽スタジ", decodedCjkOnly)
+        assertFalse(decodedCjkOnly.contains('\uFFFD'))
+
+        val cjkMixedPkt = PeqPacketCodec.buildRenameSlot(2, "音楽スタジAB")
+        val decodedMixed = String(cjkMixedPkt.copyOfRange(12, 28), Charsets.UTF_8)
+        assertEquals("音楽スタジA", decodedMixed)
+        assertFalse(decodedMixed.contains('\uFFFD'))
 
         // Non-0xFD CMD_SET_DYNAMICS packets or short <28-byte buffers return null
         val nonExtDyn = PeqPacketCodec.buildSetDynamics(DynamicsConfig())
