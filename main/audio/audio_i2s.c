@@ -23,6 +23,7 @@ static i2s_chan_handle_t s_tx_chan = NULL;
 static _Atomic int s_current_sample_rate = 48000;
 static _Atomic int s_master_volume = 80;       // Default master volume: 80%
 static _Atomic bool s_is_muted = false;
+static _Atomic uint32_t s_mute_mask = 0U;
 
 // Pre-calculated quadratic perceptual volume multiplier (0.0f to 1.0f)
 static _Atomic float s_volume_factor = 0.64f;
@@ -61,18 +62,34 @@ static inline int16_t clamp_s16(float v)
     return (int16_t)roundf(v);
 }
 
-void audio_pipeline_set_mute(bool mute)
+void audio_pipeline_set_mute_reason(uint32_t reason_mask, bool mute)
 {
-    atomic_store_explicit(&s_is_muted, mute, memory_order_release);
-    // Active-LOW soft mute on PCM5102A:
-    // 0 = Mute asserted (analog outputs decay to 0V)
-    // 1 = Normal playback enabled
-    gpio_set_level((gpio_num_t)BOARD_DAC_MUTE_PIN, mute ? 0 : 1);
-    ESP_LOGI(TAG, "Hardware DAC mute (GPIO %d) set to %s",
-             BOARD_DAC_MUTE_PIN, mute ? "MUTED (LOW)" : "UNMUTED (HIGH)");
+    uint32_t prev_mask = mute
+        ? atomic_fetch_or_explicit(&s_mute_mask, reason_mask, memory_order_acq_rel)
+        : atomic_fetch_and_explicit(&s_mute_mask, ~reason_mask, memory_order_acq_rel);
+    uint32_t next_mask = mute ? (prev_mask | reason_mask) : (prev_mask & ~reason_mask);
+    bool any_muted = (next_mask != 0U);
+    atomic_store_explicit(&s_is_muted, any_muted, memory_order_release);
+
+    // Active-LOW soft mute on PCM5102A: 0 = Mute asserted, 1 = Normal playback enabled
+    gpio_set_level((gpio_num_t)BOARD_DAC_MUTE_PIN, any_muted ? 0 : 1);
+    if ((prev_mask != 0U) != any_muted || prev_mask == next_mask) {
+        ESP_LOGI(TAG, "Hardware DAC mute (GPIO %d) -> %s (mask=0x%02X)",
+                 BOARD_DAC_MUTE_PIN, any_muted ? "MUTED (LOW)" : "UNMUTED (HIGH)", (unsigned)next_mask);
+    }
 
     // Update onboard WS2812B aRGB LED (displays soft Red alert when muted)
-    led_indicator_set_volume(atomic_load_explicit(&s_master_volume, memory_order_relaxed), mute);
+    led_indicator_set_volume(atomic_load_explicit(&s_master_volume, memory_order_relaxed), any_muted);
+}
+
+bool audio_pipeline_has_mute_reason(uint32_t reason_mask)
+{
+    return (atomic_load_explicit(&s_mute_mask, memory_order_acquire) & reason_mask) != 0U;
+}
+
+void audio_pipeline_set_mute(bool mute)
+{
+    audio_pipeline_set_mute_reason(AUDIO_MUTE_USER, mute);
 }
 
 bool audio_pipeline_is_muted(void)
@@ -104,7 +121,8 @@ esp_err_t audio_pipeline_init(int sample_rate)
         return ret;
     }
     // Start in MUTED state to prevent boot pop
-    audio_pipeline_set_mute(true);
+    atomic_store_explicit(&s_mute_mask, 0U, memory_order_relaxed);
+    audio_pipeline_set_mute_reason(AUDIO_MUTE_RECLOCK, true);
 
     ESP_LOGI(TAG, "Initializing I2S0: WS=%d, DOUT=%d, BCK=%d at %d Hz",
              BOARD_I2S_WS_PIN, BOARD_I2S_DATA_OUT_PIN, BOARD_I2S_BCK_PIN, sample_rate);
@@ -171,9 +189,9 @@ esp_err_t audio_pipeline_init(int sample_rate)
     atomic_store_explicit(&s_current_sample_rate, sample_rate, memory_order_release);
     audio_pipeline_set_volume(atomic_load_explicit(&s_master_volume, memory_order_relaxed));
 
-    // Release mute with 15ms settling time
-    vTaskDelay(pdMS_TO_TICKS(15));
-    audio_pipeline_set_mute(false);
+    // Release boot mute with >=15 ms settling time (Invariant 6)
+    vTaskDelay(pdMS_TO_TICKS(16));
+    audio_pipeline_set_mute_reason(AUDIO_MUTE_RECLOCK, false);
 
     return ESP_OK;
 }
@@ -187,7 +205,7 @@ void audio_pipeline_set_sample_rate(int new_rate)
 
     ESP_LOGI(TAG, "Reconfiguring I2S sample rate: %d Hz -> %d Hz", cur_sr, new_rate);
 
-    // Invariant 6: Must disable channel before clock reconfig
+    // Invariant 6: Must disable channel before clock reconfig (caller asserts GPIO 7 LOW >=15 ms first)
     i2s_channel_disable(s_tx_chan);
     i2s_std_clk_config_t clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(new_rate);
     esp_err_t ret = i2s_channel_reconfig_std_clock(s_tx_chan, &clk_cfg);
@@ -372,7 +390,7 @@ void audio_pipeline_play_startup_chime(void)
 {
     ESP_LOGI(TAG, "Playing startup verification chime to verify PCM5102A DAC output...");
     int sr = atomic_load_explicit(&s_current_sample_rate, memory_order_acquire);
-    audio_pipeline_set_mute(false);
+    audio_pipeline_set_mute_reason(AUDIO_MUTE_RECLOCK, false);
     led_indicator_set_rgb(0, 10, 20);
     audio_pipeline_play_tone(523.25f, 150, sr); // C5
     led_indicator_set_rgb(0, 25, 35);
@@ -392,7 +410,8 @@ esp_err_t audio_pipeline_deinit(void)
         return ESP_OK;
     }
     ESP_LOGI(TAG, "Deinitializing I2S audio pipeline...");
-    audio_pipeline_set_mute(true);
+    audio_pipeline_set_mute_reason(AUDIO_MUTE_RECLOCK, true);
+    vTaskDelay(pdMS_TO_TICKS(16)); // Invariant 6: assert GPIO 7 LOW >= 15 ms before disabling I2S
     led_indicator_clear();
     i2s_channel_disable(s_tx_chan);
     esp_err_t ret = i2s_del_channel(s_tx_chan);

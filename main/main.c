@@ -83,14 +83,15 @@ static void audio_dsp_task(void *pvParameters)
             ESP_LOGI(TAG, "Core 1 zero-pop reclocking to %lu Hz", (unsigned long)new_sr);
             auto_muted_by_silence = false;
             usb_idle_ms = 0;
-            audio_pipeline_set_mute(true);
-            vTaskDelay(pdMS_TO_TICKS(15));
+            audio_pipeline_set_mute_reason(AUDIO_MUTE_SILENCE, false);
+            audio_pipeline_set_mute_reason(AUDIO_MUTE_RECLOCK, true);
+            vTaskDelay(pdMS_TO_TICKS(16));
             audio_pipeline_set_sample_rate((int)new_sr);
             peq_dsp_set_sample_rate((int)new_sr);
             oled_display_set_sample_rate((int)new_sr);
-            vTaskDelay(pdMS_TO_TICKS(15));
+            vTaskDelay(pdMS_TO_TICKS(16));
             peq_dsp_trigger_wake_ramp();
-            audio_pipeline_set_mute(false);
+            audio_pipeline_set_mute_reason(AUDIO_MUTE_RECLOCK, false);
         }
 
         audio_source_t source = audio_source_arbiter_get_current(NULL);
@@ -110,15 +111,15 @@ static void audio_dsp_task(void *pvParameters)
                         usb_idle_ms = 0;
                         peq_dsp_process_interleaved_s24_to_s32(s_usb_raw_buf, s_dsp_s32_buf, pairs, vol_factor);
                         if (am_sec > 0 && peq_dsp_is_signal_silent()) {
-                            if (!auto_muted_by_silence && !webhid_peq_is_suspended() && !audio_pipeline_is_muted()) {
+                            if (!auto_muted_by_silence && !webhid_peq_is_suspended()) {
                                 auto_muted_by_silence = true;
-                                audio_pipeline_set_mute(true);
+                                audio_pipeline_set_mute_reason(AUDIO_MUTE_SILENCE, true);
                                 ESP_LOGI(TAG, "Zero-signal auto-mute engaged (%us silence).", am_sec);
                             }
-                        } else if (auto_muted_by_silence && !webhid_peq_is_suspended()) {
+                        } else if (auto_muted_by_silence) {
                             auto_muted_by_silence = false;
                             peq_dsp_trigger_wake_ramp();
-                            audio_pipeline_set_mute(false);
+                            audio_pipeline_set_mute_reason(AUDIO_MUTE_SILENCE, false);
                             ESP_LOGI(TAG, "Signal resumed: auto-mute released (1ms wake ramp).");
                         }
                         audio_pipeline_write_s32(s_dsp_s32_buf, pairs * 2 * sizeof(int32_t));
@@ -134,19 +135,19 @@ static void audio_dsp_task(void *pvParameters)
             if (am_sec > 0 && !webhid_peq_is_suspended()) {
                 if (usb_idle_ms < ((uint32_t)am_sec * 1000UL)) {
                     usb_idle_ms++;
-                } else if (!auto_muted_by_silence && !audio_pipeline_is_muted()) {
+                } else if (!auto_muted_by_silence) {
                     auto_muted_by_silence = true;
-                    audio_pipeline_set_mute(true);
+                    audio_pipeline_set_mute_reason(AUDIO_MUTE_SILENCE, true);
                     ESP_LOGI(TAG, "USB stream idle auto-mute engaged (%us).", am_sec);
                 }
             } else {
                 if (usb_idle_ms < 1000UL) {
                     usb_idle_ms++;
                 }
-                if (am_sec == 0 && auto_muted_by_silence && !webhid_peq_is_suspended()) {
+                if (am_sec == 0 && auto_muted_by_silence) {
                     auto_muted_by_silence = false;
                     peq_dsp_trigger_wake_ramp();
-                    audio_pipeline_set_mute(false);
+                    audio_pipeline_set_mute_reason(AUDIO_MUTE_SILENCE, false);
                 }
             }
 
@@ -155,10 +156,10 @@ static void audio_dsp_task(void *pvParameters)
             continue;
         }
 
-        if (auto_muted_by_silence && !webhid_peq_is_suspended()) {
+        if (auto_muted_by_silence) {
             auto_muted_by_silence = false;
             peq_dsp_trigger_wake_ramp();
-            audio_pipeline_set_mute(false);
+            audio_pipeline_set_mute_reason(AUDIO_MUTE_SILENCE, false);
         }
         usb_idle_ms = 0;
 
@@ -239,7 +240,7 @@ static void update_playback_ui(void)
     int cur_sr = audio_pipeline_get_sample_rate();
     if (cur_sr <= 0) cur_sr = 48000;
 
-    bool is_muted = audio_pipeline_is_muted();
+    bool is_muted = audio_pipeline_has_mute_reason(AUDIO_MUTE_USER | AUDIO_MUTE_HOST);
 
     ui_display_state_t uistate;
     memset(&uistate, 0, sizeof(uistate));
@@ -422,9 +423,13 @@ static void handle_playback_event(const control_event_t *evt)
         break;
     }
     case CONTROL_EVT_ENC_CLICK: {
-        bool is_muted = audio_pipeline_is_muted();
-        audio_pipeline_set_mute(!is_muted);
-        if (is_muted) peq_dsp_trigger_wake_ramp();
+        bool user_muted = audio_pipeline_has_mute_reason(AUDIO_MUTE_USER | AUDIO_MUTE_HOST);
+        if (user_muted) {
+            audio_pipeline_set_mute_reason(AUDIO_MUTE_USER | AUDIO_MUTE_HOST, false);
+            peq_dsp_trigger_wake_ramp();
+        } else {
+            audio_pipeline_set_mute_reason(AUDIO_MUTE_USER, true);
+        }
         update_playback_ui();
         break;
     }

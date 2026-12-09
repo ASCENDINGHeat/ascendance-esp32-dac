@@ -204,7 +204,10 @@ extern float    s_fir_stage_buf_l[PEQ_FIR_MAX_TAPS_48K];
 extern float    s_fir_stage_buf_r[PEQ_FIR_MAX_TAPS_48K];
 extern uint16_t s_fir_stage_total_l;
 extern uint16_t s_fir_stage_total_r;
+extern uint16_t s_fir_expected_offset_l;
+extern uint16_t s_fir_expected_offset_r;
 extern bool     s_pending_fir_update;
+extern bool     s_pending_fir_coeffs_update;
 
 extern __attribute__((aligned(16))) float s_fir_coeffs_l[PEQ_FIR_MAX_TAPS_48K];
 extern __attribute__((aligned(16))) float s_fir_coeffs_r[PEQ_FIR_MAX_TAPS_48K];
@@ -215,6 +218,8 @@ extern fir_f32_t s_fir_rt_r;
 extern bool      s_fir_rt_active_l;
 extern bool      s_fir_rt_active_r;
 extern bool      s_fir_rt_en;
+extern float     s_fir_wet_gain;
+extern float     s_fir_target_wet_gain;
 
 static inline void set_passthrough_coeffs(biquad_state_t *out_bq)
 {
@@ -249,7 +254,7 @@ float compute_auto_preamp_db(const biquad_state_t *bq_l, int nb_l,
 
 void compute_mixer_rt(const peq_mixer_config_t *cfg, float sample_rate, mixer_rt_t *out);
 void setup_default_mixer(peq_mixer_config_t *cfg);
-void rebuild_fir_rt_locked(int sr, bool en, uint16_t taps_l, uint16_t taps_r);
+void rebuild_fir_rt_from_coeffs(int sr, uint16_t taps_l, uint16_t taps_r);
 
 void clamp_harmonics_cfg(peq_harmonics_cfg_t *cfg);
 void setup_default_harmonics(peq_harmonics_cfg_t *cfg);

@@ -181,7 +181,7 @@ static void render_vu_body(void)
         if (max_pk < -90.0f) {
             snprintf(db_str, sizeof(db_str), "-60  -36  -18  -6  0");
         } else {
-            snprintf(db_str, sizeof(db_str), "PK:%5.1fdB  RMS:%5.1f", max_pk,
+            snprintf(db_str, sizeof(db_str), "PK:%5.1f  RMS:%5.1f", max_pk,
                      0.5f * (vu.rms_db_l + vu.rms_db_r));
         }
     }
@@ -340,12 +340,6 @@ static void render_playback_screen(void)
     oled_clear();
 
     // 1. Header (y: 0..9)
-    char header_left[32];
-    snprintf(header_left, sizeof(header_left), "[%s] %s",
-             state.mode_str[0] ? state.mode_str : "USB DAC",
-             state.sample_rate_str[0] ? state.sample_rate_str : "48.0k");
-    oled_draw_string(0, 0, header_left, false);
-
     char header_right[16];
     if (state.is_muted) {
         snprintf(header_right, sizeof(header_right), "MUTED");
@@ -353,6 +347,23 @@ static void render_playback_screen(void)
         snprintf(header_right, sizeof(header_right), "V:%d%%", state.volume);
     }
     int right_x = OLED_WIDTH - (int)strlen(header_right) * 6;
+    int max_left_chars = (right_x - 4) / 6;
+    if (max_left_chars < 0) max_left_chars = 0;
+
+    const char *mode_s = state.mode_str[0] ? state.mode_str : "USB DAC";
+    const char *sr_s = state.sample_rate_str[0] ? state.sample_rate_str : "48.0k";
+    char header_left[32];
+    snprintf(header_left, sizeof(header_left), "[%s] %s", mode_s, sr_s);
+    if ((int)strlen(header_left) > max_left_chars && strcmp(mode_s, "USB DAC") == 0) {
+        snprintf(header_left, sizeof(header_left), "[USB] %s", sr_s);
+        if ((int)strlen(header_left) > max_left_chars) {
+            snprintf(header_left, sizeof(header_left), "[USB]%s", sr_s);
+        }
+    }
+    if ((int)strlen(header_left) > max_left_chars && max_left_chars < (int)sizeof(header_left)) {
+        header_left[max_left_chars] = '\0';
+    }
+    oled_draw_string(0, 0, header_left, false);
     oled_draw_string(right_x, 0, header_right, state.is_muted);
 
     oled_draw_hline(0, 10, OLED_WIDTH, true);
@@ -626,12 +637,12 @@ static void render_eq_adjust_screen(void)
     // 5. Hint text (y: 41..48)
     oled_draw_string(2, 42, "< >:Move  Turn:0-9", false);
 
-    // 6. Action Toolbar (y: 52..63)
+    // 6. Action Toolbar (y: 52..63) — 91 + 36 = 127 < 128 px
     oled_draw_hline(0, 50, OLED_WIDTH, true);
-    oled_draw_string(2,   53, "[+B]",   eq.cursor == EQ_CURSOR_ACTION_ADD);
-    oled_draw_string(32,  53, "[-B]",   eq.cursor == EQ_CURSOR_ACTION_DEL);
-    oled_draw_string(62,  53, "[SAVE]", eq.cursor == EQ_CURSOR_ACTION_SAVE);
-    oled_draw_string(101, 53, "[EXIT]", eq.cursor == EQ_CURSOR_ACTION_EXIT);
+    oled_draw_string(1,  53, "[+B]",   eq.cursor == EQ_CURSOR_ACTION_ADD);
+    oled_draw_string(27, 53, "[-B]",   eq.cursor == EQ_CURSOR_ACTION_DEL);
+    oled_draw_string(53, 53, "[SAVE]", eq.cursor == EQ_CURSOR_ACTION_SAVE);
+    oled_draw_string(91, 53, "[EXIT]", eq.cursor == EQ_CURSOR_ACTION_EXIT);
 
     // 7. Saved notification overlay popup
     if (eq.saved_notification) {
@@ -675,44 +686,63 @@ static void oled_ui_task(void *pvParameters)
             if (s_probe_tick_cnt >= 20) { // Non-blocking 2 s hot-plug probe
                 s_probe_tick_cnt = 0;
                 if (ssd1306_probe_and_init() == ESP_OK) {
+                    xSemaphoreTake(s_ui_mutex, portMAX_DELAY);
                     s_is_dimmed = false;
                     s_is_blanked = false;
+                    xSemaphoreGive(s_ui_mutex);
                 }
             }
             vTaskDelay(pdMS_TO_TICKS(100));
             continue;
         }
 
-        if (s_usb_suspended) {
-            vTaskDelay(pdMS_TO_TICKS(100));
-            continue;
-        }
-
         xSemaphoreTake(s_ui_mutex, portMAX_DELAY);
+        bool suspended = s_usb_suspended;
         TickType_t last_act = s_last_activity_tick;
         uint16_t dim_sec = s_dim_sec;
         bool blanked = s_is_blanked;
         bool dimmed = s_is_dimmed;
         xSemaphoreGive(s_ui_mutex);
 
-        if (dim_sec > 0 && !webhid_peq_is_streaming()) {
-            uint32_t idle_sec = (uint32_t)(pdTICKS_TO_MS(xTaskGetTickCount() - last_act) / 1000U);
-            if (!blanked && idle_sec >= OLED_BLANK_SEC) {
-                s_is_blanked = true;
-                ssd1306_send_cmd1(0xAE);
-            } else if (!blanked && !dimmed && idle_sec >= dim_sec) {
-                s_is_dimmed = true;
-                ssd1306_send_cmd2(0x81, 0x1F);
-            }
+        if (suspended) {
+            vTaskDelay(pdMS_TO_TICKS(100));
+            continue;
         }
 
-        if (s_is_dimmed && (s_frame_tick_cnt % 100) == 0) {
+        bool send_blank = false;
+        bool send_dim = false;
+        if (dim_sec > 0 && !webhid_peq_is_streaming()) {
+            uint32_t idle_sec = (uint32_t)(pdTICKS_TO_MS(xTaskGetTickCount() - last_act) / 1000U);
+            xSemaphoreTake(s_ui_mutex, portMAX_DELAY);
+            if (!s_usb_suspended && s_last_activity_tick == last_act) {
+                if (!s_is_blanked && idle_sec >= OLED_BLANK_SEC) {
+                    s_is_blanked = true;
+                    blanked = true;
+                    send_blank = true;
+                } else if (!s_is_blanked && !s_is_dimmed && idle_sec >= dim_sec) {
+                    s_is_dimmed = true;
+                    dimmed = true;
+                    send_dim = true;
+                }
+            }
+            blanked = s_is_blanked;
+            dimmed = s_is_dimmed;
+            xSemaphoreGive(s_ui_mutex);
+        }
+
+        if (send_blank) {
+            ssd1306_send_cmd1(0xAE);
+        } else if (send_dim) {
+            ssd1306_send_cmd2(0x81, 0x1F);
+        }
+
+        if (dimmed && (s_frame_tick_cnt % 100) == 0) {
             static const int8_t shifts[4] = { 0, 1, 0, -1 };
             int phase = (s_frame_tick_cnt / 100) & 3;
             ssd1306_set_pixel_shift(shifts[phase], shifts[(phase + 1) & 3]);
         }
 
-        if (!s_is_blanked) {
+        if (!blanked) {
             render_screen();
         }
         vTaskDelay(pdMS_TO_TICKS(100));
@@ -777,9 +807,11 @@ void oled_display_notify_activity(void)
     if (!s_ui_mutex) return;
     bool need_wake = false;
     bool need_bright = false;
+    bool suspended = false;
 
     xSemaphoreTake(s_ui_mutex, portMAX_DELAY);
     s_last_activity_tick = xTaskGetTickCount();
+    suspended = s_usb_suspended;
     if (s_is_blanked) {
         s_is_blanked = false;
         s_is_dimmed = false;
@@ -791,9 +823,11 @@ void oled_display_notify_activity(void)
     }
     xSemaphoreGive(s_ui_mutex);
 
-    if (need_wake && !s_usb_suspended) ssd1306_send_cmd1(0xAF);
     if (need_bright) ssd1306_set_pixel_shift(0, 0);
-    if (need_bright && !s_usb_suspended) ssd1306_send_cmd2(0x81, 0xCF);
+    if (!suspended) {
+        if (need_wake) ssd1306_send_cmd1(0xAF);
+        if (need_bright) ssd1306_send_cmd2(0x81, 0xCF);
+    }
 }
 
 void oled_display_set_dim_sec(uint16_t dim_sec)
@@ -807,21 +841,31 @@ void oled_display_set_dim_sec(uint16_t dim_sec)
 
 void oled_display_sleep(void)
 {
-    s_usb_suspended = true;
+    if (s_ui_mutex) {
+        xSemaphoreTake(s_ui_mutex, portMAX_DELAY);
+        s_usb_suspended = true;
+        xSemaphoreGive(s_ui_mutex);
+    } else {
+        s_usb_suspended = true;
+    }
     ssd1306_send_cmd1(0xAE);
 }
 
 void oled_display_wake(void)
 {
-    s_usb_suspended = false;
-    s_is_blanked = false;
-    s_is_dimmed = false;
-    ssd1306_set_pixel_shift(0, 0);
     if (s_ui_mutex) {
         xSemaphoreTake(s_ui_mutex, portMAX_DELAY);
+        s_usb_suspended = false;
+        s_is_blanked = false;
+        s_is_dimmed = false;
         s_last_activity_tick = xTaskGetTickCount();
         xSemaphoreGive(s_ui_mutex);
+    } else {
+        s_usb_suspended = false;
+        s_is_blanked = false;
+        s_is_dimmed = false;
     }
+    ssd1306_set_pixel_shift(0, 0);
     if (ssd1306_is_online()) {
         ssd1306_send_cmd2(0x81, 0xCF);
         ssd1306_send_cmd1(0xAF);

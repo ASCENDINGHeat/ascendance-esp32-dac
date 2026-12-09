@@ -239,7 +239,7 @@ void tud_hid_set_report_cb(uint8_t instance, uint8_t report_id, hid_report_type_
 
         case WEBHID_CMD_SAVE_TO_PRESET: {
             peq_dsp_save_user_profile_nvs();
-            oled_display_show_eq_overlay("Saved to NVS");
+            oled_display_show_eq_overlay("Saved to DAC");
             ESP_LOGI(TAG, "WebHID explicit commit: Active slot & dynamics saved to NVS.");
             break;
         }
@@ -376,11 +376,19 @@ void tud_hid_set_report_cb(uint8_t instance, uint8_t report_id, hid_report_type_
         }
 
         case WEBHID_CMD_UPLOAD_FIR_CHUNK: {
-            peq_channel_t ch = (pkt->band_idx <= PEQ_CH_RIGHT) ? (peq_channel_t)pkt->band_idx : PEQ_CH_LINKED;
-            uint8_t count = (pkt->filter_type <= 12) ? pkt->filter_type : 0;
+            if (pkt->band_idx > PEQ_CH_RIGHT || pkt->filter_type > 12) {
+                ESP_LOGW(TAG, "Rejected malformed FIR chunk (ch=%u, count=%u)", pkt->band_idx, pkt->filter_type);
+                break;
+            }
+            peq_channel_t ch = (peq_channel_t)pkt->band_idx;
+            uint8_t count = pkt->filter_type;
             bool commit = (pkt->enabled & 0x01) != 0;
             uint16_t total_taps = pkt->freq_hz;
             uint16_t offset = pkt->q_x100;
+            if (total_taps > 0 && count == 0) {
+                ESP_LOGW(TAG, "Rejected zero-length FIR chunk with total_taps=%u", total_taps);
+                break;
+            }
             float taps_buf[12] = {0};
             if (count > 0) {
                 memcpy(taps_buf, &pkt->reserved[0], sizeof(float) * count);
@@ -432,19 +440,20 @@ void tud_hid_set_report_cb(uint8_t instance, uint8_t report_id, hid_report_type_
         memcpy(&gain, &buffer[8], sizeof(float));
         memcpy(&q,    &buffer[12], sizeof(float));
 
-        if (cmd == 0x01 && band_idx < PEQ_MAX_BANDS) {
+        if (cmd == 0x01 && band_idx < PEQ_MAX_BANDS && filter_type < PEQ_FILTER_TYPE_COUNT &&
+            isfinite(freq) && isfinite(gain) && isfinite(q)) {
             peq_band_param_t band = {
                 .type = (peq_filter_type_t)filter_type,
                 .freq_hz = freq,
                 .gain_db = gain,
                 .q_factor = q,
-                .enabled = true
+                .enabled = (filter_type != PEQ_FILTER_BYPASS)
             };
             peq_dsp_update_user_band(band_idx, &band);
             oled_display_invalidate_curve();
         } else if (cmd == 0x02) {
             peq_dsp_save_user_profile_nvs();
-            oled_display_show_eq_overlay("Saved to NVS");
+            oled_display_show_eq_overlay("Saved to DAC");
         }
     }
 }

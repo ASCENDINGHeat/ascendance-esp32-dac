@@ -363,7 +363,7 @@ void tud_suspend_cb(bool remote_wakeup_en)
     atomic_store_explicit(&s_is_suspended, true, memory_order_release);
     atomic_store_explicit(&s_is_streaming, false, memory_order_release);
     audio_spsc_request_flush();
-    audio_pipeline_set_mute(true);
+    audio_pipeline_set_mute_reason(AUDIO_MUTE_USB_SUSPEND, true);
     oled_display_sleep();
     led_indicator_set_volume(0, true);
     if (s_pm_lock && s_pm_lock_acquired) {
@@ -382,7 +382,7 @@ void tud_resume_cb(void)
     atomic_store_explicit(&s_is_suspended, false, memory_order_release);
     peq_dsp_trigger_wake_ramp();
     oled_display_wake();
-    audio_pipeline_set_mute(false);
+    audio_pipeline_set_mute_reason(AUDIO_MUTE_USB_SUSPEND, false);
     led_indicator_set_volume(audio_pipeline_get_volume(), audio_pipeline_is_muted());
     ESP_LOGI(TAG, "USB Bus Resumed: CPU locked max, OLED awake.");
 }
@@ -524,7 +524,7 @@ bool tud_audio_set_req_entity_cb(uint8_t rhport, tusb_control_request_t const *p
                 s_audio_mute[channelNum] = pBuff[0];
                 ESP_LOGI(TAG, "UAC1 Set Mute: ch %u -> %u", channelNum, pBuff[0]);
                 if (channelNum == 0) {
-                    audio_pipeline_set_mute(pBuff[0] != 0);
+                    audio_pipeline_set_mute_reason(AUDIO_MUTE_HOST, pBuff[0] != 0);
                 }
                 return true;
             }
@@ -642,7 +642,7 @@ esp_err_t webhid_peq_init(void)
             .vbus_monitor_io = -1,
         },
         .task = {
-            .size = 4096,
+            .size = 6144,
             .priority = 5,
             .xCoreID = 0, // Pinned strictly to Core 0 (Golden Rule 1: DSP on Core 1, USB on Core 0)
         },

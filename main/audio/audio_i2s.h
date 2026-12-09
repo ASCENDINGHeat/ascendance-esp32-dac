@@ -23,19 +23,36 @@ extern "C" {
  */
 esp_err_t audio_pipeline_init(int sample_rate);
 
+typedef enum {
+    AUDIO_MUTE_USER        = (1U << 0), // Physical encoder click
+    AUDIO_MUTE_USB_SUSPEND = (1U << 1), // USB bus suspend
+    AUDIO_MUTE_ARBITER     = (1U << 2), // Source switch zero-pop handover
+    AUDIO_MUTE_RECLOCK     = (1U << 3), // Sample-rate change / init / deinit
+    AUDIO_MUTE_SILENCE     = (1U << 4), // Zero-signal / idle auto-mute
+    AUDIO_MUTE_HOST        = (1U << 5), // UAC1 host feature-unit mute
+} audio_mute_reason_t;
+
 /**
- * @brief Set hardware soft mute state on PCM5102A DAC (GPIO 7: XMT).
+ * @brief Set or clear one or more hardware mute reasons on PCM5102A DAC (GPIO 7: XMT).
  *
- * Active-LOW:
- *   - mute = true  -> GPIO 7 driven LOW  (analog outputs smoothly decay to 0V)
- *   - mute = false -> GPIO 7 driven HIGH (normal audio playback)
+ * GPIO 7 is driven HIGH (unmuted) only when all mute reason bits are cleared (mask == 0).
+ */
+void audio_pipeline_set_mute_reason(uint32_t reason_mask, bool mute);
+
+/**
+ * @brief Query whether any of the specified mute reason bits are currently active.
+ */
+bool audio_pipeline_has_mute_reason(uint32_t reason_mask);
+
+/**
+ * @brief Set user hardware soft mute state on PCM5102A DAC (GPIO 7: XMT).
  *
- * @param mute true to assert mute, false to unmute.
+ * Convenience wrapper around `audio_pipeline_set_mute_reason(AUDIO_MUTE_USER, mute)`.
  */
 void audio_pipeline_set_mute(bool mute);
 
 /**
- * @brief Check if hardware mute is currently asserted.
+ * @brief Check if hardware mute is currently asserted for any reason.
  *
  * @return true if muted, false otherwise.
  */

@@ -10,12 +10,16 @@
 #include "driver/pulse_cnt.h"
 #include "driver/gpio.h"
 
+#include <stdatomic.h>
+
 #define TAG "CONTROLS"
+#define DOUBLE_CLICK_WINDOW_MS 300U
 
 static pcnt_unit_handle_t s_pcnt_unit = NULL;
 static QueueHandle_t s_ctrl_queue = NULL;
-static TaskHandle_t s_controls_task_handle = NULL;
-static bool s_running = false;
+static _Atomic TaskHandle_t s_controls_task_handle = NULL;
+static _Atomic bool s_running = false;
+static int s_enc_rem = 0;
 
 int controls_read_encoder_delta(void)
 {
@@ -24,8 +28,10 @@ int controls_read_encoder_delta(void)
     esp_err_t ret = pcnt_unit_get_count(s_pcnt_unit, &count);
     if (ret == ESP_OK && count != 0) {
         pcnt_unit_clear_count(s_pcnt_unit);
-        // EC11 quadrature generates 4 edges per physical detent in x4 mode
-        int delta = count / 4;
+        // EC11 quadrature generates 4 edges per physical detent in x4 mode; retain remainder across 20 ms polls
+        s_enc_rem += count;
+        int delta = s_enc_rem / 4;
+        s_enc_rem %= 4;
         return delta;
     }
     return 0;
@@ -84,6 +90,7 @@ static esp_err_t init_pcnt_encoder(gpio_num_t pin_a, gpio_num_t pin_b)
     if (ret != ESP_OK) return ret;
 
     pcnt_unit_clear_count(s_pcnt_unit);
+    s_enc_rem = 0;
     ret = pcnt_unit_start(s_pcnt_unit);
     return ret;
 }
@@ -122,7 +129,7 @@ static void controls_task(void *pvParameters)
         .long_evt = CONTROL_EVT_BTN2_LONG_PRESS,
     };
 
-    while (s_running) {
+    while (atomic_load_explicit(&s_running, memory_order_acquire)) {
         uint32_t now_ms = (uint32_t)(xTaskGetTickCount() * portTICK_PERIOD_MS);
 
         // 1. Poll Rotary Encoder
@@ -150,7 +157,7 @@ static void controls_task(void *pvParameters)
 
                     // If double-click is supported and pending single click exists
                     if (b->dbl_click_evt != CONTROL_EVT_NONE && b->pending_single_click) {
-                        if ((now_ms - b->release_time_ms) <= 280) {
+                        if ((now_ms - b->release_time_ms) <= DOUBLE_CLICK_WINDOW_MS) {
                             // Double click confirmed!
                             b->pending_single_click = false;
                             control_event_t evt = {.type = b->dbl_click_evt, .value = 0};
@@ -188,7 +195,7 @@ static void controls_task(void *pvParameters)
                 }
 
                 // Check timeout for pending single click
-                if (b->pending_single_click && (now_ms - b->release_time_ms) > 300) {
+                if (b->pending_single_click && (now_ms - b->release_time_ms) > DOUBLE_CLICK_WINDOW_MS) {
                     b->pending_single_click = false;
                     control_event_t evt = {.type = b->click_evt, .value = 0};
                     if (s_ctrl_queue) xQueueSend(s_ctrl_queue, &evt, 0);
@@ -199,6 +206,7 @@ static void controls_task(void *pvParameters)
         vTaskDelay(poll_period);
     }
 
+    atomic_store_explicit(&s_controls_task_handle, NULL, memory_order_release);
     vTaskDelete(NULL);
 }
 
@@ -236,13 +244,16 @@ esp_err_t controls_init(QueueHandle_t *out_event_queue)
         return ret;
     }
 
-    s_running = true;
+    atomic_store_explicit(&s_running, true, memory_order_release);
+    TaskHandle_t created_handle = NULL;
     // Core 0, priority 3, stack 3072 bytes (Invariant 9: UI & Controls on Core 0)
-    BaseType_t task_ret = xTaskCreatePinnedToCore(controls_task, "controls_task", 3072, NULL, 3, &s_controls_task_handle, 0);
+    BaseType_t task_ret = xTaskCreatePinnedToCore(controls_task, "controls_task", 3072, NULL, 3, &created_handle, 0);
     if (task_ret != pdPASS) {
+        atomic_store_explicit(&s_running, false, memory_order_release);
         ESP_LOGE(TAG, "Failed to create controls_task!");
         return ESP_FAIL;
     }
+    atomic_store_explicit(&s_controls_task_handle, created_handle, memory_order_release);
 
     ESP_LOGI(TAG, "Hardware controls initialized successfully on Core 0.");
     return ESP_OK;
@@ -250,7 +261,14 @@ esp_err_t controls_init(QueueHandle_t *out_event_queue)
 
 void controls_deinit(void)
 {
-    s_running = false;
+    atomic_store_explicit(&s_running, false, memory_order_release);
+    for (int wait_step = 0; wait_step < 10; wait_step++) {
+        if (atomic_load_explicit(&s_controls_task_handle, memory_order_acquire) == NULL) {
+            break;
+        }
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+    s_enc_rem = 0;
     if (s_pcnt_unit) {
         pcnt_unit_stop(s_pcnt_unit);
         pcnt_unit_disable(s_pcnt_unit);

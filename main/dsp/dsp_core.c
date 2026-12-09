@@ -60,7 +60,10 @@ float    s_fir_stage_buf_l[PEQ_FIR_MAX_TAPS_48K];
 float    s_fir_stage_buf_r[PEQ_FIR_MAX_TAPS_48K];
 uint16_t s_fir_stage_total_l = 0;
 uint16_t s_fir_stage_total_r = 0;
+uint16_t s_fir_expected_offset_l = 0;
+uint16_t s_fir_expected_offset_r = 0;
 bool     s_pending_fir_update = false;
+bool     s_pending_fir_coeffs_update = false;
 
 /* Staged pending updates (written on Core 0 under s_peq_lock, consumed by Core 1) */
 static biquad_state_t s_pending_biquads_l[PEQ_MAX_BANDS];
@@ -76,6 +79,8 @@ static bool s_pending_update = false;
 static float s_pending_crossfade_step = 0.0f;
 static mixer_rt_t s_pending_mixer_rt;
 static bool s_pending_mixer_update = false;
+static bool s_pending_mixer_reset = false;
+static float s_pending_mixer_step = 0.0f;
 static bool s_pending_limiter_enabled = true;
 static bool s_pending_wake_ramp = false;
 static harm_rt_t s_harm_pending;
@@ -117,12 +122,21 @@ static bool s_harm_in_crossfade = false;
 static float s_harm_crossfade_progress = 0.0f;
 static float s_harm_crossfade_step = 0.0f;
 
-static mixer_rt_t s_mixer_rt;
-static float s_cf_delay_l[CROSSFEED_MAX_DELAY];
-static float s_cf_delay_r[CROSSFEED_MAX_DELAY];
-static int s_cf_idx = 0;
-static float s_cf_lp_l = 0.0f;
-static float s_cf_lp_r = 0.0f;
+typedef struct {
+    float delay_l[CROSSFEED_MAX_DELAY];
+    float delay_r[CROSSFEED_MAX_DELAY];
+    int   idx;
+    float lp_l;
+    float lp_r;
+} mixer_cf_state_t;
+
+static mixer_rt_t       s_mixer_active;
+static mixer_rt_t       s_mixer_target;
+static mixer_cf_state_t s_cf_active;
+static mixer_cf_state_t s_cf_target;
+static bool             s_mixer_in_crossfade = false;
+static float            s_mixer_xfade_progress = 0.0f;
+static float            s_mixer_xfade_step = 0.0f;
 
 /* Core 1 ESP-DSP SIMD FIR runtime buffers (16-byte aligned for PIE SIMD) */
 __attribute__((aligned(16))) float s_fir_coeffs_l[PEQ_FIR_MAX_TAPS_48K];
@@ -137,9 +151,11 @@ static __attribute__((aligned(16))) float s_xfade_tgt_l[FIR_BLOCK_MAX];
 static __attribute__((aligned(16))) float s_xfade_tgt_r[FIR_BLOCK_MAX];
 fir_f32_t s_fir_rt_l;
 fir_f32_t s_fir_rt_r;
-bool      s_fir_rt_active_l = false;
-bool      s_fir_rt_active_r = false;
-bool      s_fir_rt_en       = false;
+bool      s_fir_rt_active_l     = false;
+bool      s_fir_rt_active_r     = false;
+bool      s_fir_rt_en           = false;
+float     s_fir_wet_gain        = 0.0f;
+float     s_fir_target_wet_gain = 0.0f;
 
 /* Core 1 Lookahead Limiter runtime state */
 static float s_la_buf_l[LA_MAX_FRAMES];
@@ -322,10 +338,15 @@ void stage_pending_from_active_ex(bool reset_states, bool stage_mixer, bool stag
             s_pending_update = true;
             if (stage_mixer) {
                 s_pending_mixer_rt = local_mixer;
+                s_pending_mixer_step = step;
+                s_pending_mixer_reset = (s_pending_mixer_update && s_pending_mixer_reset) || reset_states;
                 s_pending_mixer_update = true;
             }
             if (stage_fir) {
                 s_pending_fir_update = true;
+                if (reset_states) {
+                    s_pending_fir_coeffs_update = true;
+                }
             }
             if (stage_harm) {
                 s_harm_pending = s_stage_harm;
@@ -457,6 +478,19 @@ esp_err_t peq_dsp_init(int sample_rate)
     compute_loudness_biquads(s_loudness_mode, s_volume_pct, (float)sample_rate, false,
                              init_loud, &init_loud_en);
 
+    float init_auto_db = 0.0f;
+    if (s_auto_preamp_enabled) {
+        init_auto_db = compute_auto_preamp_db(init_bq_l, init_nb_l, init_bq_r, init_nb_r,
+                                              init_loud, init_loud_en, &s_harm_cfg, false, (float)sample_rate);
+        float auto_lin = powf(10.0f, init_auto_db / 20.0f);
+        if (isfinite(auto_lin) && auto_lin < init_preamp_l) {
+            init_preamp_l = auto_lin;
+            if (init_auto_db < -1e-4f) {
+                init_flat_l = false;
+            }
+        }
+    }
+
     mixer_rt_t init_mixer;
     compute_mixer_rt(&s_mixer, (float)sample_rate, &init_mixer);
 
@@ -464,12 +498,19 @@ esp_err_t peq_dsp_init(int sample_rate)
     compute_harm_rt(&s_harm_cfg, sample_rate, false, &init_harm);
 
     configure_limiter_rt_for_sr(sample_rate);
-    rebuild_fir_rt_locked(sample_rate, s_fir_enabled, s_fir_taps_l, s_fir_taps_r);
+    memcpy(s_fir_coeffs_l, s_fir_upload_l, sizeof(s_fir_coeffs_l));
+    memcpy(s_fir_coeffs_r, s_fir_upload_r, sizeof(s_fir_coeffs_r));
+    rebuild_fir_rt_from_coeffs(sample_rate, s_fir_taps_l, s_fir_taps_r);
+    s_fir_rt_en = s_fir_enabled;
+    float init_fir_wet = (s_fir_enabled && (s_fir_rt_active_l || s_fir_rt_active_r)) ? 1.0f : 0.0f;
+    s_fir_wet_gain = init_fir_wet;
+    s_fir_target_wet_gain = init_fir_wet;
 
     taskENTER_CRITICAL(&s_peq_lock);
     s_sample_rate = sample_rate;
     s_state_gen = 0;
     s_ab_bypass = false;
+    s_auto_preamp_db = init_auto_db;
 
     s_crossfade_step = crossfade_step;
     s_pending_crossfade_step = crossfade_step;
@@ -498,6 +539,7 @@ esp_err_t peq_dsp_init(int sample_rate)
     s_pending_update = false;
     s_pending_reset_states = false;
     s_pending_fir_update = false;
+    s_pending_fir_coeffs_update = false;
     s_pending_limiter_enabled = s_limiter_enabled;
     s_limiter_rt_en = s_limiter_enabled;
 
@@ -511,22 +553,25 @@ esp_err_t peq_dsp_init(int sample_rate)
     s_harm_pending_update = false;
     s_harm_pending_reset_states = false;
 
-    s_mixer_rt = init_mixer;
+    s_mixer_active = init_mixer;
+    s_mixer_target = init_mixer;
     s_pending_mixer_rt = init_mixer;
     s_pending_mixer_update = false;
-    memset(s_cf_delay_l, 0, sizeof(s_cf_delay_l));
-    memset(s_cf_delay_r, 0, sizeof(s_cf_delay_r));
-    s_cf_idx = 0;
-    s_cf_lp_l = 0.0f;
-    s_cf_lp_r = 0.0f;
+    s_pending_mixer_reset = false;
+    s_pending_mixer_step = crossfade_step;
+    s_mixer_in_crossfade = false;
+    s_mixer_xfade_progress = 0.0f;
+    s_mixer_xfade_step = crossfade_step;
+    memset(&s_cf_active, 0, sizeof(s_cf_active));
+    memset(&s_cf_target, 0, sizeof(s_cf_target));
     s_silence_samples = 0;
     s_wake_ramp_gain = 1.0f;
     taskEXIT_CRITICAL(&s_peq_lock);
 
-    ESP_LOGI(TAG, "PEQ DSP v0.2.0 init @ %d Hz (Slot %d: \"%s\", Lim=%d, Loud=%d, FIR=%d, Bass=%d, Exc=%d)",
+    ESP_LOGI(TAG, "PEQ DSP v0.5.3 init @ %d Hz (Slot %d: \"%s\", Lim=%d, Loud=%d, FIR=%d, AutoPre=%.1fdB, Bass=%d, Exc=%d)",
              sample_rate, s_active_preset, s_slots[s_active_preset].left.name,
              s_limiter_enabled ? 1 : 0, (int)s_loudness_mode, s_fir_enabled ? 1 : 0,
-             s_harm_cfg.bass_enabled ? 1 : 0, s_harm_cfg.exciter_enabled ? 1 : 0);
+             init_auto_db, s_harm_cfg.bass_enabled ? 1 : 0, s_harm_cfg.exciter_enabled ? 1 : 0);
     return ESP_OK;
 }
 
@@ -550,13 +595,15 @@ void peq_dsp_select_preset(peq_preset_id_t preset_id)
 {
     if ((unsigned int)preset_id >= PEQ_USER_SLOT_COUNT) return;
 
+    peq_preset_id_t prev_id;
     peq_profile_t prev_prof, next_prof;
     taskENTER_CRITICAL(&s_peq_lock);
     if (preset_id == s_active_preset) {
         taskEXIT_CRITICAL(&s_peq_lock);
         return;
     }
-    prev_prof = s_slots[s_active_preset].left;
+    prev_id = s_active_preset;
+    prev_prof = s_slots[prev_id].left;
     next_prof = s_slots[preset_id].left;
     s_active_preset = preset_id;
     s_state_gen++;
@@ -565,7 +612,7 @@ void peq_dsp_select_preset(peq_preset_id_t preset_id)
     prev_prof.name[sizeof(prev_prof.name) - 1] = '\0';
     next_prof.name[sizeof(next_prof.name) - 1] = '\0';
     ESP_LOGI(TAG, "Switching PEQ slot %d -> %d (\"%s\" -> \"%s\")",
-             s_active_preset, (int)preset_id, prev_prof.name, next_prof.name);
+             (int)prev_id, (int)preset_id, prev_prof.name, next_prof.name);
 
     stage_pending_from_active(true, false, false);
 }
@@ -602,9 +649,18 @@ peq_preset_id_t peq_dsp_get_current_preset(char *out_name)
 esp_err_t peq_dsp_update_user_band_ch(peq_channel_t ch, int band_idx, const peq_band_param_t *param)
 {
     if (band_idx < 0 || band_idx >= PEQ_MAX_BANDS || !param) return ESP_ERR_INVALID_ARG;
-    if (param->enabled && (!isfinite(param->freq_hz) || !isfinite(param->gain_db) || !isfinite(param->q_factor))) {
+    if ((unsigned int)param->type >= PEQ_FILTER_TYPE_COUNT ||
+        !isfinite(param->freq_hz) || !isfinite(param->gain_db) || !isfinite(param->q_factor)) {
         return ESP_ERR_INVALID_ARG;
     }
+
+    peq_band_param_t clean = *param;
+    if (clean.freq_hz < 20.0f) clean.freq_hz = 20.0f;
+    if (clean.freq_hz > 20000.0f) clean.freq_hz = 20000.0f;
+    if (clean.gain_db < -24.0f) clean.gain_db = -24.0f;
+    if (clean.gain_db > 12.0f) clean.gain_db = 12.0f;
+    if (clean.q_factor < 0.10f) clean.q_factor = 0.10f;
+    if (clean.q_factor > 10.00f) clean.q_factor = 10.00f;
 
     taskENTER_CRITICAL(&s_peq_lock);
     peq_slot_t *slot = &s_slots[s_active_preset];
@@ -615,13 +671,13 @@ esp_err_t peq_dsp_update_user_band_ch(peq_channel_t ch, int band_idx, const peq_
         if (band_idx >= slot->left.num_bands) {
             slot->left.num_bands = (uint8_t)(band_idx + 1);
         }
-        slot->left.bands[band_idx] = *param;
+        slot->left.bands[band_idx] = clean;
     }
     if (write_r) {
         if (band_idx >= slot->right.num_bands) {
             slot->right.num_bands = (uint8_t)(band_idx + 1);
         }
-        slot->right.bands[band_idx] = *param;
+        slot->right.bands[band_idx] = clean;
     }
     s_state_gen++;
     taskEXIT_CRITICAL(&s_peq_lock);
@@ -812,7 +868,7 @@ void peq_dsp_set_ab_bypass(bool bypass)
     atomic_store_explicit(&s_ab_bypass_rt, bypass, memory_order_release);
 
     ESP_LOGI(TAG, "Instant A/B Bypass: %s", bypass ? "BYPASSED (Flat)" : "EQ ACTIVE");
-    stage_pending_from_active_ex(false, false, false, true);
+    stage_pending_from_active_ex(false, false, true, true);
 }
 
 bool peq_dsp_get_ab_bypass(void)
@@ -1211,13 +1267,14 @@ static inline void biquad_stage_target_ch(biquad_state_t *dst, const biquad_stat
                                           const biquad_state_t *act, bool is_right,
                                           bool reset_states, bool in_xfade)
 {
+    bool prev_double = in_xfade ? dst->use_double : act->use_double;
     dst->b0 = src->b0;   dst->b1 = src->b1;   dst->b2 = src->b2;
     dst->a1 = src->a1;   dst->a2 = src->a2;
     dst->db0 = src->db0; dst->db1 = src->db1; dst->db2 = src->db2;
     dst->da1 = src->da1; dst->da2 = src->da2;
     dst->use_double = src->use_double;
 
-    bool mode_changed = (src->use_double != act->use_double);
+    bool mode_changed = (src->use_double != prev_double);
     if (reset_states || mode_changed) {
         if (is_right) {
             dst->w1_r = 0.0f; dst->w2_r = 0.0f;
@@ -1240,12 +1297,22 @@ static inline void biquad_stage_target_ch(biquad_state_t *dst, const biquad_stat
 static void consume_pending_updates_core1(void)
 {
     int sr_for_rebuild = 0;
+    int sr_for_fir = 0;
     bool fir_en_snap = false;
     uint16_t fir_tl = 0, fir_tr = 0;
-    bool do_fir = false;
+    bool do_fir_coeffs = false;
+    bool do_fir_toggle = false;
+    bool reset_limiter_delay = false;
 
     taskENTER_CRITICAL(&s_peq_lock);
-    if (s_pending_update) {
+    if (s_pending_limiter_enabled != s_limiter_rt_en) {
+        bool prev_lim = s_limiter_rt_en;
+        s_limiter_rt_en = s_pending_limiter_enabled;
+        if (s_limiter_rt_en && !prev_lim) {
+            reset_limiter_delay = true;
+        }
+    }
+    if (s_pending_update && (!s_in_crossfade || s_pending_reset_states)) {
         for (int i = 0; i < PEQ_MAX_BANDS; i++) {
             biquad_stage_target_ch(&s_target_biquads_l[i], &s_pending_biquads_l[i],
                                    &s_active_biquads_l[i], false, s_pending_reset_states, s_in_crossfade);
@@ -1263,7 +1330,6 @@ static void consume_pending_updates_core1(void)
         s_target_preamp_linear = s_pending_preamp_linear;
         s_target_is_flat = s_pending_is_flat;
         s_target_loudness_en = s_pending_loudness_active;
-        s_limiter_rt_en = s_pending_limiter_enabled;
         s_crossfade_step = s_pending_crossfade_step;
         s_crossfade_progress = 0.0f;
         s_in_crossfade = true;
@@ -1274,7 +1340,7 @@ static void consume_pending_updates_core1(void)
             sr_for_rebuild = s_sample_rate;
         }
     }
-    if (s_harm_pending_update) {
+    if (s_harm_pending_update && (!s_harm_in_crossfade || s_harm_pending_reset_states)) {
         bool rst = s_harm_pending_reset_states;
         s_harm_target.bass_active = s_harm_pending.bass_active;
         s_harm_target.exc_active = s_harm_pending.exc_active;
@@ -1320,16 +1386,37 @@ static void consume_pending_updates_core1(void)
         s_harm_pending_update = false;
         s_harm_pending_reset_states = false;
     }
-    if (s_pending_mixer_update) {
-        s_mixer_rt = s_pending_mixer_rt;
+    if (s_pending_mixer_update && (!s_mixer_in_crossfade || s_pending_mixer_reset)) {
+        bool mix_rst = s_pending_mixer_reset;
+        s_mixer_target = s_pending_mixer_rt;
+        if (mix_rst || !s_mixer_active.crossfeed_en) {
+            memset(&s_cf_target, 0, sizeof(s_cf_target));
+        } else if (!s_mixer_in_crossfade) {
+            s_cf_target = s_cf_active;
+        }
+        s_mixer_xfade_step = (s_pending_mixer_step > 0.0f) ? s_pending_mixer_step : s_crossfade_step;
+        s_mixer_xfade_progress = 0.0f;
+        s_mixer_in_crossfade = true;
         s_pending_mixer_update = false;
+        s_pending_mixer_reset = false;
     }
-    if (s_pending_fir_update) {
-        do_fir = true;
-        sr_for_rebuild = s_sample_rate;
-        fir_en_snap = s_fir_enabled;
+    if (s_pending_fir_coeffs_update) {
+        do_fir_coeffs = true;
+        sr_for_fir = s_sample_rate;
+        fir_en_snap = (s_fir_enabled && !s_ab_bypass);
         fir_tl = s_fir_taps_l;
         fir_tr = s_fir_taps_r;
+        if (fir_tl > 0) {
+            memcpy(s_fir_coeffs_l, s_fir_upload_l, sizeof(float) * fir_tl);
+        }
+        if (fir_tr > 0) {
+            memcpy(s_fir_coeffs_r, s_fir_upload_r, sizeof(float) * fir_tr);
+        }
+        s_pending_fir_coeffs_update = false;
+        s_pending_fir_update = false;
+    } else if (s_pending_fir_update) {
+        do_fir_toggle = true;
+        fir_en_snap = (s_fir_enabled && !s_ab_bypass);
         s_pending_fir_update = false;
     }
     if (s_pending_wake_ramp) {
@@ -1338,11 +1425,30 @@ static void consume_pending_updates_core1(void)
     }
     taskEXIT_CRITICAL(&s_peq_lock);
 
+    if (reset_limiter_delay) {
+        memset(s_la_buf_l, 0, sizeof(s_la_buf_l));
+        memset(s_la_buf_r, 0, sizeof(s_la_buf_r));
+        s_la_pos = 0;
+        s_la_gain = 1.0f;
+        s_la_target_g = 1.0f;
+        s_la_hold_cnt = 0;
+    }
     if (sr_for_rebuild > 0 && sr_for_rebuild != s_rt_sr) {
         configure_limiter_rt_for_sr(sr_for_rebuild);
     }
-    if (do_fir) {
-        rebuild_fir_rt_locked(sr_for_rebuild, fir_en_snap, fir_tl, fir_tr);
+    if (do_fir_coeffs) {
+        rebuild_fir_rt_from_coeffs(sr_for_fir, fir_tl, fir_tr);
+        s_fir_rt_en = fir_en_snap;
+        s_fir_wet_gain = 0.0f;
+        s_fir_target_wet_gain = (fir_en_snap && (s_fir_rt_active_l || s_fir_rt_active_r)) ? 1.0f : 0.0f;
+    } else if (do_fir_toggle) {
+        float next_wet = (fir_en_snap && (s_fir_rt_active_l || s_fir_rt_active_r)) ? 1.0f : 0.0f;
+        if (s_fir_wet_gain <= 0.0f && next_wet > 0.0f) {
+            memset(s_fir_delay_l, 0, sizeof(s_fir_delay_l));
+            memset(s_fir_delay_r, 0, sizeof(s_fir_delay_r));
+        }
+        s_fir_rt_en = fir_en_snap;
+        s_fir_target_wet_gain = next_wet;
     }
 }
 
@@ -1683,37 +1789,66 @@ static inline void process_harmonics_sample(float in_l, float in_r,
     }
 }
 
-static inline void process_mixer_sample(float in_l, float in_r, float *out_l_ptr, float *out_r_ptr)
+static inline void eval_mixer_rt_sample(const mixer_rt_t *rt, mixer_cf_state_t *cf,
+                                        float in_l, float in_r,
+                                        float *out_l_ptr, float *out_r_ptr)
 {
-    if (s_mixer_rt.identity) {
+    if (rt->identity) {
         *out_l_ptr = in_l;
         *out_r_ptr = in_r;
         return;
     }
 
-    float mx_l = s_mixer_rt.m_ll * in_l + s_mixer_rt.m_rl * in_r;
-    float mx_r = s_mixer_rt.m_lr * in_l + s_mixer_rt.m_rr * in_r;
+    float mx_l = rt->m_ll * in_l + rt->m_rl * in_r;
+    float mx_r = rt->m_lr * in_l + rt->m_rr * in_r;
 
-    if (s_mixer_rt.crossfeed_en) {
-        s_cf_delay_l[s_cf_idx] = mx_l;
-        s_cf_delay_r[s_cf_idx] = mx_r;
-        int read_idx = (s_cf_idx + CROSSFEED_MAX_DELAY - s_mixer_rt.cf_delay_samples) & (CROSSFEED_MAX_DELAY - 1);
-        float del_l = s_cf_delay_l[read_idx];
-        float del_r = s_cf_delay_r[read_idx];
-        s_cf_idx = (s_cf_idx + 1) & (CROSSFEED_MAX_DELAY - 1);
+    if (rt->crossfeed_en) {
+        cf->delay_l[cf->idx] = mx_l;
+        cf->delay_r[cf->idx] = mx_r;
+        int read_idx = (cf->idx + CROSSFEED_MAX_DELAY - rt->cf_delay_samples) & (CROSSFEED_MAX_DELAY - 1);
+        float del_l = cf->delay_l[read_idx];
+        float del_r = cf->delay_r[read_idx];
+        cf->idx = (cf->idx + 1) & (CROSSFEED_MAX_DELAY - 1);
 
-        float a = s_mixer_rt.cf_alpha;
-        s_cf_lp_l = (1.0f - a) * del_l + a * s_cf_lp_l;
-        s_cf_lp_r = (1.0f - a) * del_r + a * s_cf_lp_r;
-        if (fabsf(s_cf_lp_l) < 1e-15f) s_cf_lp_l = 0.0f;
-        if (fabsf(s_cf_lp_r) < 1e-15f) s_cf_lp_r = 0.0f;
+        float a = rt->cf_alpha;
+        cf->lp_l = (1.0f - a) * del_l + a * cf->lp_l;
+        cf->lp_r = (1.0f - a) * del_r + a * cf->lp_r;
+        if (fabsf(cf->lp_l) < 1e-15f) cf->lp_l = 0.0f;
+        if (fabsf(cf->lp_r) < 1e-15f) cf->lp_r = 0.0f;
 
-        mx_l += s_mixer_rt.crossfeed_gain * s_cf_lp_r;
-        mx_r += s_mixer_rt.crossfeed_gain * s_cf_lp_l;
+        mx_l += rt->crossfeed_gain * cf->lp_r;
+        mx_r += rt->crossfeed_gain * cf->lp_l;
     }
 
     *out_l_ptr = mx_l;
     *out_r_ptr = mx_r;
+}
+
+static inline void process_mixer_sample(float in_l, float in_r, float *out_l_ptr, float *out_r_ptr)
+{
+    if (!s_mixer_in_crossfade) {
+        eval_mixer_rt_sample(&s_mixer_active, &s_cf_active, in_l, in_r, out_l_ptr, out_r_ptr);
+        return;
+    }
+
+    float act_l, act_r, tgt_l, tgt_r;
+    eval_mixer_rt_sample(&s_mixer_active, &s_cf_active, in_l, in_r, &act_l, &act_r);
+    eval_mixer_rt_sample(&s_mixer_target, &s_cf_target, in_l, in_r, &tgt_l, &tgt_r);
+
+    float p = s_mixer_xfade_progress;
+    float w = (p >= 1.0f) ? 1.0f : p;
+    *out_l_ptr = (1.0f - w) * act_l + w * tgt_l;
+    *out_r_ptr = (1.0f - w) * act_r + w * tgt_r;
+
+    s_mixer_xfade_progress += s_mixer_xfade_step;
+    if (s_mixer_xfade_progress >= 1.0f) {
+        s_mixer_active = s_mixer_target;
+        s_cf_active = s_cf_target;
+        s_mixer_in_crossfade = false;
+        if (!s_mixer_active.crossfeed_en) {
+            memset(&s_cf_active, 0, sizeof(s_cf_active));
+        }
+    }
 }
 
 static inline void apply_limiter_and_ramp(float in_l, float in_r, float *out_l, float *out_r,
@@ -1772,9 +1907,7 @@ void peq_dsp_process_interleaved_s16(int16_t *samples, size_t num_frames)
 
     consume_pending_updates_core1();
 
-    bool mixer_identity = (!s_mixer_rt.crossfeed_en &&
-                           s_mixer_rt.m_ll == 1.0f && s_mixer_rt.m_rl == 0.0f &&
-                           s_mixer_rt.m_lr == 0.0f && s_mixer_rt.m_rr == 1.0f);
+    bool mixer_identity = (!s_mixer_in_crossfade && s_mixer_active.identity);
     bool harm_bypassed = (!s_harm_active.bass_active && !s_harm_active.exc_active && !s_harm_in_crossfade);
     if (s_active_is_flat && !s_in_crossfade && harm_bypassed && mixer_identity) {
         return;
@@ -1837,16 +1970,42 @@ static inline void process_dsp_chunk_f32_to_s32(size_t chunk, int32_t *dst_s32, 
                                                 float *blk_sq_l, float *blk_sq_r,
                                                 bool *blk_lim, bool *blk_clip)
 {
-    /* Stage 2: Optional ESP-DSP SIMD FIR Convolution (Core 1 PIE accelerated) */
+    /* Stage 2: Optional ESP-DSP SIMD FIR Convolution with 15 ms click-free wet/dry crossfade */
     const float *ch_l_ptr = s_fir_in_l;
     const float *ch_r_ptr = s_fir_in_r;
-    if (s_fir_rt_en && s_fir_rt_active_l) {
-        dsps_fir_f32(&s_fir_rt_l, s_fir_in_l, s_fir_out_l, (int)chunk);
-        ch_l_ptr = s_fir_out_l;
-    }
-    if (s_fir_rt_en && s_fir_rt_active_r) {
-        dsps_fir_f32(&s_fir_rt_r, s_fir_in_r, s_fir_out_r, (int)chunk);
-        ch_r_ptr = s_fir_out_r;
+    if ((s_fir_wet_gain > 0.0f || s_fir_target_wet_gain > 0.0f) && (s_fir_rt_active_l || s_fir_rt_active_r)) {
+        if (s_fir_rt_active_l) {
+            dsps_fir_f32(&s_fir_rt_l, s_fir_in_l, s_fir_out_l, (int)chunk);
+        }
+        if (s_fir_rt_active_r) {
+            dsps_fir_f32(&s_fir_rt_r, s_fir_in_r, s_fir_out_r, (int)chunk);
+        }
+        if (s_fir_wet_gain >= 1.0f && s_fir_target_wet_gain >= 1.0f) {
+            if (s_fir_rt_active_l) ch_l_ptr = s_fir_out_l;
+            if (s_fir_rt_active_r) ch_r_ptr = s_fir_out_r;
+        } else {
+            float w = s_fir_wet_gain;
+            float tgt_w = s_fir_target_wet_gain;
+            float step_w = (s_crossfade_step > 0.0f) ? s_crossfade_step : 1.0f;
+            for (size_t i = 0; i < chunk; i++) {
+                if (w < tgt_w) {
+                    w += step_w;
+                    if (w > tgt_w) w = tgt_w;
+                } else if (w > tgt_w) {
+                    w -= step_w;
+                    if (w < tgt_w) w = tgt_w;
+                }
+                float dry_l = s_fir_in_l[i];
+                float dry_r = s_fir_in_r[i];
+                float wet_l = s_fir_rt_active_l ? s_fir_out_l[i] : dry_l;
+                float wet_r = s_fir_rt_active_r ? s_fir_out_r[i] : dry_r;
+                s_fir_out_l[i] = (1.0f - w) * dry_l + w * wet_l;
+                s_fir_out_r[i] = (1.0f - w) * dry_r + w * wet_r;
+            }
+            s_fir_wet_gain = w;
+            ch_l_ptr = s_fir_out_l;
+            ch_r_ptr = s_fir_out_r;
+        }
     }
 
     /* Stage 3: Harmonics -> Mixer / Crossfeed -> Smooth Volume + Output Trim -> Lookahead Limiter -> TPDF Dither -> 24-bit I2S Pack */

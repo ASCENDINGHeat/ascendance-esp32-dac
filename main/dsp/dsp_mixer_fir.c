@@ -113,38 +113,40 @@ void setup_default_mixer(peq_mixer_config_t *cfg)
 }
 
 
-void rebuild_fir_rt_locked(int sr, bool en, uint16_t taps_l, uint16_t taps_r)
+void rebuild_fir_rt_from_coeffs(int sr, uint16_t taps_l, uint16_t taps_r)
 {
     uint16_t max_taps = peq_dsp_get_fir_max_taps_for_sr(sr);
 
-    memset(s_fir_coeffs_l, 0, sizeof(s_fir_coeffs_l));
-    memset(s_fir_coeffs_r, 0, sizeof(s_fir_coeffs_r));
     memset(s_fir_delay_l, 0, sizeof(s_fir_delay_l));
     memset(s_fir_delay_r, 0, sizeof(s_fir_delay_r));
 
-    s_fir_rt_en = en;
-
-    if (en && taps_l > 0) {
+    if (taps_l > 0) {
         uint16_t use_l = (taps_l > max_taps) ? max_taps : taps_l;
         uint16_t pad_l = (uint16_t)((use_l + 3U) & ~3U);
         if (pad_l < 4) pad_l = 4;
         if (pad_l > max_taps) pad_l = max_taps;
-        memcpy(s_fir_coeffs_l, s_fir_upload_l, sizeof(float) * use_l);
+        if (use_l < PEQ_FIR_MAX_TAPS_48K) {
+            memset(&s_fir_coeffs_l[use_l], 0, sizeof(float) * (PEQ_FIR_MAX_TAPS_48K - use_l));
+        }
         dsps_fir_init_f32(&s_fir_rt_l, s_fir_coeffs_l, s_fir_delay_l, (int)pad_l);
         s_fir_rt_active_l = true;
     } else {
+        memset(s_fir_coeffs_l, 0, sizeof(s_fir_coeffs_l));
         s_fir_rt_active_l = false;
     }
 
-    if (en && taps_r > 0) {
+    if (taps_r > 0) {
         uint16_t use_r = (taps_r > max_taps) ? max_taps : taps_r;
         uint16_t pad_r = (uint16_t)((use_r + 3U) & ~3U);
         if (pad_r < 4) pad_r = 4;
         if (pad_r > max_taps) pad_r = max_taps;
-        memcpy(s_fir_coeffs_r, s_fir_upload_r, sizeof(float) * use_r);
+        if (use_r < PEQ_FIR_MAX_TAPS_48K) {
+            memset(&s_fir_coeffs_r[use_r], 0, sizeof(float) * (PEQ_FIR_MAX_TAPS_48K - use_r));
+        }
         dsps_fir_init_f32(&s_fir_rt_r, s_fir_coeffs_r, s_fir_delay_r, (int)pad_r);
         s_fir_rt_active_r = true;
     } else {
+        memset(s_fir_coeffs_r, 0, sizeof(s_fir_coeffs_r));
         s_fir_rt_active_r = false;
     }
 }
@@ -209,32 +211,42 @@ bool peq_dsp_is_fir_enabled(void)
 esp_err_t peq_dsp_upload_fir_chunk(peq_channel_t ch, uint16_t total_taps, uint16_t offset,
                                    uint8_t count, const float *taps, bool commit_nvs)
 {
-    if (total_taps > PEQ_FIR_MAX_TAPS_48K) return ESP_ERR_INVALID_ARG;
+    if ((unsigned int)ch > PEQ_CH_RIGHT || total_taps > PEQ_FIR_MAX_TAPS_48K) {
+        return ESP_ERR_INVALID_ARG;
+    }
 
     if (total_taps == 0) {
         taskENTER_CRITICAL(&s_peq_lock);
         if (ch == PEQ_CH_LINKED || ch == PEQ_CH_LEFT) {
             s_fir_taps_l = 0;
+            s_fir_stage_total_l = 0;
+            s_fir_expected_offset_l = 0;
             memset(s_fir_upload_l, 0, sizeof(s_fir_upload_l));
         }
         if (ch == PEQ_CH_LINKED || ch == PEQ_CH_RIGHT) {
             s_fir_taps_r = 0;
+            s_fir_stage_total_r = 0;
+            s_fir_expected_offset_r = 0;
             memset(s_fir_upload_r, 0, sizeof(s_fir_upload_r));
         }
         if (s_fir_taps_l == 0 && s_fir_taps_r == 0) {
             s_fir_enabled = false;
         }
+        s_pending_fir_coeffs_update = true;
         s_state_gen++;
         taskEXIT_CRITICAL(&s_peq_lock);
         stage_pending_from_active(false, false, true);
         if (commit_nvs) {
             if (ch == PEQ_CH_LINKED || ch == PEQ_CH_LEFT) save_fir_nvs_internal(PEQ_CH_LEFT);
             if (ch == PEQ_CH_LINKED || ch == PEQ_CH_RIGHT) save_fir_nvs_internal(PEQ_CH_RIGHT);
+            save_meta_nvs_internal();
         }
         return ESP_OK;
     }
 
-    if (!taps || (uint32_t)offset + (uint32_t)count > total_taps) return ESP_ERR_INVALID_ARG;
+    if (!taps || count == 0 || count > 12 || (uint32_t)offset + (uint32_t)count > total_taps) {
+        return ESP_ERR_INVALID_ARG;
+    }
 
     for (uint8_t i = 0; i < count; i++) {
         if (!isfinite(taps[i])) return ESP_ERR_INVALID_ARG;
@@ -243,19 +255,30 @@ esp_err_t peq_dsp_upload_fir_chunk(peq_channel_t ch, uint16_t total_taps, uint16
     bool write_l = (ch == PEQ_CH_LINKED || ch == PEQ_CH_LEFT);
     bool write_r = (ch == PEQ_CH_LINKED || ch == PEQ_CH_RIGHT);
 
+    if (write_l && offset > 0 && (total_taps != s_fir_stage_total_l || offset != s_fir_expected_offset_l)) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (write_r && offset > 0 && (total_taps != s_fir_stage_total_r || offset != s_fir_expected_offset_r)) {
+        return ESP_ERR_INVALID_STATE;
+    }
+
     if (write_l) {
         if (offset == 0) {
             memset(s_fir_stage_buf_l, 0, sizeof(s_fir_stage_buf_l));
             s_fir_stage_total_l = total_taps;
+            s_fir_expected_offset_l = 0;
         }
         memcpy(&s_fir_stage_buf_l[offset], taps, sizeof(float) * count);
+        s_fir_expected_offset_l = (uint16_t)(offset + count);
     }
     if (write_r) {
         if (offset == 0) {
             memset(s_fir_stage_buf_r, 0, sizeof(s_fir_stage_buf_r));
             s_fir_stage_total_r = total_taps;
+            s_fir_expected_offset_r = 0;
         }
         memcpy(&s_fir_stage_buf_r[offset], taps, sizeof(float) * count);
+        s_fir_expected_offset_r = (uint16_t)(offset + count);
     }
 
     if ((uint32_t)offset + (uint32_t)count >= total_taps) {
@@ -263,12 +286,15 @@ esp_err_t peq_dsp_upload_fir_chunk(peq_channel_t ch, uint16_t total_taps, uint16
         if (write_l) {
             s_fir_taps_l = total_taps;
             memcpy(s_fir_upload_l, s_fir_stage_buf_l, sizeof(s_fir_upload_l));
+            s_fir_expected_offset_l = 0;
         }
         if (write_r) {
             s_fir_taps_r = total_taps;
             memcpy(s_fir_upload_r, s_fir_stage_buf_r, sizeof(s_fir_upload_r));
+            s_fir_expected_offset_r = 0;
         }
         s_fir_enabled = true;
+        s_pending_fir_coeffs_update = true;
         s_state_gen++;
         taskEXIT_CRITICAL(&s_peq_lock);
 

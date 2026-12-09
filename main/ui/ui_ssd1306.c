@@ -2,6 +2,9 @@
 #include "board_pins.h"
 
 #include <string.h>
+#include <stdatomic.h>
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 #include "esp_log.h"
 #include "driver/i2c_master.h"
 
@@ -10,25 +13,30 @@
 
 static i2c_master_bus_handle_t s_i2c_bus = NULL;
 static i2c_master_dev_handle_t s_oled_dev = NULL;
+static SemaphoreHandle_t s_i2c_mutex = NULL;
 static uint8_t s_oled_addr = I2C_OLED_ADDR_DEFAULT;
-static bool s_oled_online = false;
+static _Atomic bool s_oled_online = false;
 static uint8_t s_framebuffer[OLED_BUFFER_SIZE];
-static int s_shift_x = 0;
-static int s_shift_y = 0;
+static _Atomic int s_shift_x = 0;
+static _Atomic int s_shift_y = 0;
 
 bool ssd1306_is_online(void)
 {
-    return s_oled_online;
+    return atomic_load_explicit(&s_oled_online, memory_order_acquire);
 }
 
 void ssd1306_set_pixel_shift(int shift_x, int shift_y)
 {
-    s_shift_x = shift_x;
-    s_shift_y = shift_y;
+    atomic_store_explicit(&s_shift_x, shift_x, memory_order_relaxed);
+    atomic_store_explicit(&s_shift_y, shift_y, memory_order_relaxed);
 }
 
 esp_err_t ssd1306_bus_init(void)
 {
+    if (!s_i2c_mutex) {
+        s_i2c_mutex = xSemaphoreCreateMutex();
+        if (!s_i2c_mutex) return ESP_ERR_NO_MEM;
+    }
     ESP_LOGI(TAG, "Initializing I2C Master bus on SDA=%d, SCL=%d...",
              BOARD_I2C_SDA_PIN, BOARD_I2C_SCL_PIN);
     i2c_master_bus_config_t bus_cfg = {
@@ -152,8 +160,8 @@ void oled_clear(void)
 
 void oled_draw_pixel(int x, int y, bool on)
 {
-    int sx = x + s_shift_x;
-    int sy = y + s_shift_y;
+    int sx = x + atomic_load_explicit(&s_shift_x, memory_order_relaxed);
+    int sy = y + atomic_load_explicit(&s_shift_y, memory_order_relaxed);
     if (sx < 0 || sx >= OLED_WIDTH || sy < 0 || sy >= OLED_HEIGHT) return;
     int page = sy / 8;
     int bit = sy % 8;
@@ -235,21 +243,42 @@ void oled_draw_progress_bar(int x, int y, int w, int h, int percent)
 
 esp_err_t ssd1306_send_cmd2(uint8_t c1, uint8_t c2)
 {
-    if (!s_oled_dev || !s_oled_online) return ESP_ERR_INVALID_STATE;
+    if (!s_i2c_mutex) return ESP_ERR_INVALID_STATE;
+    xSemaphoreTake(s_i2c_mutex, portMAX_DELAY);
+    if (!s_oled_dev || !atomic_load_explicit(&s_oled_online, memory_order_acquire)) {
+        xSemaphoreGive(s_i2c_mutex);
+        return ESP_ERR_INVALID_STATE;
+    }
     const uint8_t cmds[3] = {0x00, c1, c2};
-    return i2c_master_transmit(s_oled_dev, cmds, sizeof(cmds), OLED_I2C_TIMEOUT_MS);
+    esp_err_t ret = i2c_master_transmit(s_oled_dev, cmds, sizeof(cmds), OLED_I2C_TIMEOUT_MS);
+    if (ret != ESP_OK) {
+        atomic_store_explicit(&s_oled_online, false, memory_order_release);
+    }
+    xSemaphoreGive(s_i2c_mutex);
+    return ret;
 }
 
 esp_err_t ssd1306_send_cmd1(uint8_t c1)
 {
-    if (!s_oled_dev || !s_oled_online) return ESP_ERR_INVALID_STATE;
+    if (!s_i2c_mutex) return ESP_ERR_INVALID_STATE;
+    xSemaphoreTake(s_i2c_mutex, portMAX_DELAY);
+    if (!s_oled_dev || !atomic_load_explicit(&s_oled_online, memory_order_acquire)) {
+        xSemaphoreGive(s_i2c_mutex);
+        return ESP_ERR_INVALID_STATE;
+    }
     const uint8_t cmds[2] = {0x00, c1};
-    return i2c_master_transmit(s_oled_dev, cmds, sizeof(cmds), OLED_I2C_TIMEOUT_MS);
+    esp_err_t ret = i2c_master_transmit(s_oled_dev, cmds, sizeof(cmds), OLED_I2C_TIMEOUT_MS);
+    if (ret != ESP_OK) {
+        atomic_store_explicit(&s_oled_online, false, memory_order_release);
+    }
+    xSemaphoreGive(s_i2c_mutex);
+    return ret;
 }
 
 esp_err_t ssd1306_probe_and_init(void)
 {
-    if (!s_i2c_bus) return ESP_ERR_INVALID_STATE;
+    if (!s_i2c_bus || !s_i2c_mutex) return ESP_ERR_INVALID_STATE;
+    xSemaphoreTake(s_i2c_mutex, portMAX_DELAY);
 
     const uint8_t addrs[2] = { I2C_OLED_ADDR_DEFAULT, I2C_OLED_ADDR_ALT };
     uint8_t found_addr = 0;
@@ -260,7 +289,8 @@ esp_err_t ssd1306_probe_and_init(void)
         }
     }
     if (found_addr == 0) {
-        s_oled_online = false;
+        atomic_store_explicit(&s_oled_online, false, memory_order_release);
+        xSemaphoreGive(s_i2c_mutex);
         return ESP_ERR_NOT_FOUND;
     }
 
@@ -276,7 +306,8 @@ esp_err_t ssd1306_probe_and_init(void)
         };
         esp_err_t add_ret = i2c_master_bus_add_device(s_i2c_bus, &dev_cfg, &s_oled_dev);
         if (add_ret != ESP_OK) {
-            s_oled_online = false;
+            atomic_store_explicit(&s_oled_online, false, memory_order_release);
+            xSemaphoreGive(s_i2c_mutex);
             return add_ret;
         }
         s_oled_addr = found_addr;
@@ -303,21 +334,27 @@ esp_err_t ssd1306_probe_and_init(void)
     };
     esp_err_t ret = i2c_master_transmit(s_oled_dev, init_cmds, sizeof(init_cmds), OLED_I2C_TIMEOUT_MS);
     if (ret == ESP_OK) {
-        if (!s_oled_online) {
+        if (!atomic_load_explicit(&s_oled_online, memory_order_acquire)) {
             ESP_LOGI(TAG, "SSD1306 OLED online at I2C addr 0x%02X.", found_addr);
         }
-        s_oled_online = true;
-        s_shift_x = 0;
-        s_shift_y = 0;
+        atomic_store_explicit(&s_oled_online, true, memory_order_release);
+        atomic_store_explicit(&s_shift_x, 0, memory_order_relaxed);
+        atomic_store_explicit(&s_shift_y, 0, memory_order_relaxed);
     } else {
-        s_oled_online = false;
+        atomic_store_explicit(&s_oled_online, false, memory_order_release);
     }
+    xSemaphoreGive(s_i2c_mutex);
     return ret;
 }
 
 esp_err_t oled_flush(void)
 {
-    if (!s_oled_dev || !s_oled_online) return ESP_FAIL;
+    if (!s_i2c_mutex) return ESP_FAIL;
+    xSemaphoreTake(s_i2c_mutex, portMAX_DELAY);
+    if (!s_oled_dev || !atomic_load_explicit(&s_oled_online, memory_order_acquire)) {
+        xSemaphoreGive(s_i2c_mutex);
+        return ESP_FAIL;
+    }
 
     const uint8_t addr_cmds[] = {
         0x00,
@@ -326,7 +363,8 @@ esp_err_t oled_flush(void)
     };
     esp_err_t ret = i2c_master_transmit(s_oled_dev, addr_cmds, sizeof(addr_cmds), OLED_I2C_TIMEOUT_MS);
     if (ret != ESP_OK) {
-        s_oled_online = false;
+        atomic_store_explicit(&s_oled_online, false, memory_order_release);
+        xSemaphoreGive(s_i2c_mutex);
         return ret;
     }
 
@@ -336,10 +374,12 @@ esp_err_t oled_flush(void)
         memcpy(&data_chunk[1], &s_framebuffer[page * OLED_WIDTH], OLED_WIDTH);
         ret = i2c_master_transmit(s_oled_dev, data_chunk, sizeof(data_chunk), OLED_I2C_TIMEOUT_MS);
         if (ret != ESP_OK) {
-            s_oled_online = false;
+            atomic_store_explicit(&s_oled_online, false, memory_order_release);
+            xSemaphoreGive(s_i2c_mutex);
             return ret;
         }
     }
+    xSemaphoreGive(s_i2c_mutex);
     return ESP_OK;
 }
 

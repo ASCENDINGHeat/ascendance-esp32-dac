@@ -61,15 +61,19 @@ esp_err_t audio_source_arbiter_switch_to(audio_source_t new_source)
              source_names[old_source], source_names[new_source]);
 
     // Phase 1: Hardware Soft-Mute (XMT LOW)
-    // Allows PCM5102A analog charge pumps to smoothly decay to 0V (15 ms)
-    audio_pipeline_set_mute(true);
-    vTaskDelay(pdMS_TO_TICKS(15));
+    // Allows PCM5102A analog charge pumps to smoothly decay to 0V (>= 15 ms)
+    audio_pipeline_set_mute_reason(AUDIO_MUTE_ARBITER, true);
+    vTaskDelay(pdMS_TO_TICKS(16));
 
     // Phase 2: Atomic Source Switch (Core 1 audio_dsp_task exclusively owns I2S TX writes)
     atomic_store_explicit(&s_current_source, new_source, memory_order_release);
 
     // Phase 3: Allow Core 1 DMA pipeline to flush with muted silence (20 ms)
     vTaskDelay(pdMS_TO_TICKS(20));
+
+    // Phase 4: Release arbiter mute reason with 1 ms digital wake ramp (preserves user/host mute if set)
+    peq_dsp_trigger_wake_ramp();
+    audio_pipeline_set_mute_reason(AUDIO_MUTE_ARBITER, false);
 
     // Update OLED Display
     char cur_eq[24] = "Flat";
@@ -89,12 +93,8 @@ esp_err_t audio_source_arbiter_switch_to(audio_source_t new_source)
     snprintf(uistate.eq_preset, sizeof(uistate.eq_preset), "%.15s", cur_eq);
     uistate.volume = audio_pipeline_get_volume();
     uistate.is_playing = true;
-    uistate.is_muted = false;
+    uistate.is_muted = audio_pipeline_has_mute_reason(AUDIO_MUTE_USER | AUDIO_MUTE_HOST);
     oled_display_set_state(&uistate);
-
-    // Phase 4: Unmute with 1 ms digital wake ramp
-    peq_dsp_trigger_wake_ramp();
-    audio_pipeline_set_mute(false);
 
     ESP_LOGI(TAG, "Source handover complete. Active: %s (old: %s)",
              source_names[new_source], source_names[old_source]);
