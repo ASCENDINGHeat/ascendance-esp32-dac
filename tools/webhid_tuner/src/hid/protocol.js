@@ -150,15 +150,50 @@ export function encodeDualMonoMode(linked) {
   return new Uint8Array(buffer);
 }
 
+export function truncateUtf8(str, maxBytes = 16) {
+  const enc = new TextEncoder();
+  let out = '';
+  let used = 0;
+  for (const ch of String(str || '').trim()) {
+    const bLen = enc.encode(ch).length;
+    if (used + bLen > maxBytes) break;
+    out += ch;
+    used += bLen;
+  }
+  return out;
+}
+
+export function sanitizeMixerConfig(raw = {}) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const rawMat = Array.isArray(src.customMatrix) ? src.customMatrix : DEFAULT_MIXER.customMatrix;
+  const customMatrix = [0, 1, 2, 3].map((idx) => {
+    const def = idx === 0 || idx === 3 ? 1.0 : 0.0;
+    const v = Number(rawMat[idx]);
+    return Number.isFinite(v) ? clamp(v, -4.0, 4.0) : def;
+  });
+  const modeRaw = Number(src.mode);
+  const balRaw = Number(src.balance);
+  const widthRaw = Number(src.widthPct);
+  const cfRaw = Number(src.crossfeedLevel);
+  return {
+    mode: Number.isFinite(modeRaw) ? clamp(Math.round(modeRaw), 0, 5) : 0,
+    balance: Number.isFinite(balRaw) ? clamp(Math.round(balRaw), -100, 100) : 0,
+    widthPct: Number.isFinite(widthRaw) ? clamp(Math.round(widthRaw), 0, 200) : 100,
+    crossfeedLevel: Number.isFinite(cfRaw) ? clamp(Math.round(cfRaw), 0, 3) : 0,
+    customMatrix,
+  };
+}
+
 export function encodeMixerConfig(mixer) {
+  const safe = sanitizeMixerConfig(mixer);
   const { buffer, view } = makeReport();
   view.setUint8(2, CMD_SET_MIXER);
-  view.setUint8(3, mixer.mode);
-  view.setInt8(4, mixer.balance);
-  view.setUint8(5, clamp(mixer.widthPct, 0, 200));
-  view.setUint16(6, clamp(mixer.crossfeedLevel, 0, 3), true);
+  view.setUint8(3, safe.mode);
+  view.setInt8(4, safe.balance);
+  view.setUint8(5, safe.widthPct);
+  view.setUint16(6, safe.crossfeedLevel, true);
   for (let i = 0; i < 4; i++) {
-    view.setFloat32(12 + i * 4, mixer.customMatrix[i], true);
+    view.setFloat32(12 + i * 4, safe.customMatrix[i], true);
   }
   return new Uint8Array(buffer);
 }
@@ -167,7 +202,7 @@ export function encodeRenameSlot(slot, nameStr) {
   const { buffer, view } = makeReport();
   view.setUint8(2, CMD_RENAME_SLOT);
   view.setUint8(3, clamp(slot, 0, 7));
-  const bytes = new TextEncoder().encode(String(nameStr || '').slice(0, 16));
+  const bytes = new TextEncoder().encode(truncateUtf8(nameStr, 16));
   new Uint8Array(buffer, 12, 16).set(bytes.subarray(0, 16));
   return new Uint8Array(buffer);
 }
@@ -291,23 +326,24 @@ export function decodeInputReport(dataView) {
 
   const cmd = dataView.getUint8(2);
   if (cmd === CMD_SET_MIXER) {
+    if (dataView.byteLength < 28) return null;
     const customMatrix = [];
     for (let i = 0; i < 4; i++) {
       customMatrix.push(dataView.getFloat32(12 + i * 4, true));
     }
     return {
       kind: 'mixer',
-      mixer: {
+      mixer: sanitizeMixerConfig({
         mode: dataView.getUint8(3),
         balance: dataView.getInt8(4),
         widthPct: dataView.getUint8(5),
         crossfeedLevel: dataView.getUint16(6, true),
         customMatrix,
-      },
+      }),
     };
   }
 
-  if (cmd === CMD_SET_DYNAMICS && dataView.byteLength >= 32) {
+  if (cmd === CMD_SET_DYNAMICS && dataView.byteLength >= 32 && dataView.getUint8(3) === SUB_EXT_STATE) {
     const slotIdx = dataView.getUint8(4);
     const dynFlags = dataView.getUint8(5);
     const nameBytes = new Uint8Array(dataView.buffer, dataView.byteOffset + 12, 16);

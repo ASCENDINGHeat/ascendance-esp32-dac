@@ -35,19 +35,34 @@ function BandCard({
   const gainDisabled = !filterUsesGain(band.type);
 
   const commitFreq = () => {
-    const val = Math.round(clamp(parseFloat(freqDraft), 20, 20000));
+    const parsed = parseFloat(freqDraft);
+    if (!Number.isFinite(parsed)) {
+      setFreqDraft(String(Math.round(band.freq)));
+      return;
+    }
+    const val = Math.round(clamp(parsed, 20, 20000));
     setFreqDraft(String(val));
     onUpdateBand(index, { ...band, freq: val });
   };
 
   const commitGain = () => {
-    const val = Math.round(clamp(parseFloat(gainDraft), -24.0, 12.0) * 10) / 10;
+    const parsed = parseFloat(gainDraft);
+    if (!Number.isFinite(parsed)) {
+      setGainDraft(band.gain.toFixed(1));
+      return;
+    }
+    const val = Math.round(clamp(parsed, -24.0, 12.0) * 10) / 10;
     setGainDraft(val.toFixed(1));
     onUpdateBand(index, { ...band, gain: val });
   };
 
   const commitQ = () => {
-    const val = Math.round(clamp(parseFloat(qDraft), 0.1, 10.0) * 100) / 100;
+    const parsed = parseFloat(qDraft);
+    if (!Number.isFinite(parsed)) {
+      setQDraft(band.q.toFixed(2));
+      return;
+    }
+    const val = Math.round(clamp(parsed, 0.1, 10.0) * 100) / 100;
     setQDraft(val.toFixed(2));
     onUpdateBand(index, { ...band, q: val });
   };

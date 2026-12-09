@@ -69,8 +69,10 @@ export const STARTER_CURVES = {
 };
 
 export function clamp(val, min, max) {
-  if (Number.isNaN(val)) return min;
-  return Math.max(min, Math.min(max, val));
+  if (val === null || val === undefined || val === '') return min;
+  const n = Number(val);
+  if (!Number.isFinite(n)) return min;
+  return Math.max(min, Math.min(max, n));
 }
 
 export function filterUsesGain(type) {

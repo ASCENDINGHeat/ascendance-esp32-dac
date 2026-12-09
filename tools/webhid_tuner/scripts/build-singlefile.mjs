@@ -8,12 +8,25 @@ const rootDir = path.resolve(__dirname, '..');
 const distDir = path.join(rootDir, 'dist');
 const publicDir = path.join(rootDir, 'public');
 
+const pkg = JSON.parse(fs.readFileSync(path.join(rootDir, 'package.json'), 'utf-8'));
+
 fs.rmSync(distDir, { recursive: true, force: true });
 fs.mkdirSync(distDir, { recursive: true });
 
 if (fs.existsSync(publicDir)) {
   for (const name of fs.readdirSync(publicDir)) {
-    fs.copyFileSync(path.join(publicDir, name), path.join(distDir, name));
+    const srcPath = path.join(publicDir, name);
+    const dstPath = path.join(distDir, name);
+    if (name === 'sw.js') {
+      const swRaw = fs.readFileSync(srcPath, 'utf-8');
+      const swStamped = swRaw.replace(
+        /const\s+CACHE_NAME\s*=\s*['"][^'"]+['"]/,
+        `const CACHE_NAME = 'ascendance-webhid-tuner-v${pkg.version}'`
+      );
+      fs.writeFileSync(dstPath, swStamped, 'utf-8');
+    } else {
+      fs.copyFileSync(srcPath, dstPath);
+    }
   }
 }
 

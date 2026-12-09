@@ -12,7 +12,7 @@ export function HeaderBar({
       <div>
         <h1>
           ASCENDANCE Hi-Fi DAC
-          <span className="device-badge">24-Bit Tri-Rate</span>
+          <span className="device-badge">24-Bit Dual-Rate</span>
           <span className="rate-badge" id="rateBadge">
             {(sampleRateHz / 1000).toFixed(1)} kHz / 24b
           </span>

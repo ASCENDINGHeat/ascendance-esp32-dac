@@ -1,30 +1,56 @@
 import { describe, expect, it } from 'vitest';
 import {
+  clamp,
   createDefaultBands,
   evalCascadeAtFreq,
 } from '../src/dsp/biquad.js';
 import {
+  CH_LEFT,
   CH_LINKED,
+  CH_RIGHT,
+  CMD_FACTORY_RESET_SLOT,
   CMD_GET_ACTIVE_PROFILE,
+  CMD_SAVE_TO_PRESET,
+  CMD_SELECT_PROFILE,
+  CMD_SET_AB_BYPASS,
+  CMD_SET_BAND_COUNT,
   CMD_SET_BAND_LIVE,
+  CMD_SET_DSP_PRO,
+  CMD_SET_DUAL_MONO,
   CMD_SET_DYNAMICS,
   CMD_SET_HARMONICS,
-  CMD_SET_DSP_PRO,
+  CMD_SET_MIXER,
+  CMD_SET_POWER_CFG,
+  CMD_SET_PREAMP_LIVE,
+  CMD_UPLOAD_FIR_CHUNK,
+  SUB_MIXER,
   WEBHID_MAGIC_16,
   decodeInputReport,
+  encodeAbBypass,
+  encodeDualMonoMode,
   encodeDynamicsConfig,
+  encodeFactoryResetSlot,
   encodeFirChunkPackets,
+  encodeGetBand,
+  encodeMixerConfig,
+  encodePowerConfig,
+  encodePreampLive,
   encodeRenameSlot,
+  encodeSaveToPreset,
+  encodeSelectProfile,
+  encodeSetBandCount,
   encodeSetBandLive,
   encodeSetDspPro,
   encodeSetHarmonics,
   formatSlotOptionLabel,
+  truncateUtf8,
 } from '../src/hid/protocol.js';
 import {
   computeRecommendedPreampDb,
   exportEqualizerApoText,
   parseEqualizerApoText,
   parseFirFileBuffer,
+  sanitizeImportedBands,
   suggestSlotNameFromSource,
 } from '../src/io/fileParsers.js';
 
@@ -379,5 +405,142 @@ describe('WebHID Tuner DSP, Protocol & Parsers', () => {
     expect(ext.dspPro.dynamicBassAmount).toBe(72);
     expect(ext.dspPro.outputTrimLevel).toBe(0);
     expect(ext.harmonics.exciterFreq).toBe(4500);
+  });
+
+  it('encodes remaining HID commands (0x01, 0x03..0x0C, 0x0D, 0x13, 0x14 clear) and truncates UTF-8 slot names cleanly', () => {
+    const getPkt = encodeGetBand(SUB_MIXER, CH_RIGHT);
+    expect(getPkt[2]).toBe(CMD_GET_ACTIVE_PROFILE);
+    expect(getPkt[3]).toBe(SUB_MIXER);
+    expect(getPkt[13]).toBe(CH_RIGHT);
+
+    const cntPkt = encodeSetBandCount(8, CH_LEFT);
+    expect(cntPkt[2]).toBe(CMD_SET_BAND_COUNT);
+    expect(cntPkt[3]).toBe(8);
+    expect(cntPkt[13]).toBe(CH_LEFT);
+
+    const prePkt = encodePreampLive(-6.5);
+    expect(prePkt[2]).toBe(CMD_SET_PREAMP_LIVE);
+    expect(new DataView(prePkt.buffer).getInt16(8, true)).toBe(-65);
+
+    const selPkt = encodeSelectProfile(99);
+    expect(selPkt[2]).toBe(CMD_SELECT_PROFILE);
+    expect(selPkt[3]).toBe(7);
+
+    const savePkt = encodeSaveToPreset();
+    expect(savePkt[2]).toBe(CMD_SAVE_TO_PRESET);
+
+    const abPkt = encodeAbBypass(true);
+    expect(abPkt[2]).toBe(CMD_SET_AB_BYPASS);
+    expect(abPkt[3]).toBe(1);
+
+    const dmPkt = encodeDualMonoMode(false);
+    expect(dmPkt[2]).toBe(CMD_SET_DUAL_MONO);
+    expect(dmPkt[3]).toBe(0);
+
+    const pwrPkt = encodePowerConfig(45, 180);
+    const pwrDv = new DataView(pwrPkt.buffer);
+    expect(pwrPkt[2]).toBe(CMD_SET_POWER_CFG);
+    expect(pwrDv.getUint16(6, true)).toBe(45);
+    expect(pwrDv.getUint16(10, true)).toBe(180);
+
+    const rstPkt = encodeFactoryResetSlot(4);
+    expect(rstPkt[2]).toBe(CMD_FACTORY_RESET_SLOT);
+    expect(rstPkt[3]).toBe(4);
+
+    const clearFir = encodeFirChunkPackets(CH_LINKED, [], true);
+    expect(clearFir).toHaveLength(1);
+    expect(clearFir[0][2]).toBe(CMD_UPLOAD_FIR_CHUNK);
+    expect(clearFir[0][4]).toBe(0);
+    expect(clearFir[0][5]).toBe(1);
+
+    // Multi-byte UTF-8 boundary check: 5 × 3-byte chars = 15 bytes (6th 3-byte char would be 18 > 16)
+    const utf8Safe = truncateUtf8('スタジオ音質テスト', 16);
+    expect(new TextEncoder().encode(utf8Safe).length).toBeLessThanOrEqual(16);
+    expect(utf8Safe).toBe('スタジオ音');
+    const renPkt = encodeRenameSlot(2, 'スタジオ音質テスト');
+    const nulIdx = renPkt.subarray(12, 28).indexOf(0);
+    const decodedSlot = new TextDecoder('utf-8', { fatal: true }).decode(
+      renPkt.subarray(12, nulIdx >= 0 ? 12 + nulIdx : 28)
+    );
+    expect(decodedSlot).toBe('スタジオ音');
+  });
+
+  it('validates 0x13 mixer decode bounds, NaN matrix sanitization, and 0xFD sub-tag filtering', () => {
+    const mixPkt = encodeMixerConfig({
+      mode: 5,
+      balance: -20,
+      widthPct: 135,
+      crossfeedLevel: 3,
+      customMatrix: [0.85, NaN, -9.0, 0.95],
+    });
+    expect(mixPkt[2]).toBe(CMD_SET_MIXER);
+    const decoded = decodeInputReport(new DataView(mixPkt.buffer));
+    expect(decoded.kind).toBe('mixer');
+    expect(decoded.mixer.mode).toBe(5);
+    expect(decoded.mixer.balance).toBe(-20);
+    expect(decoded.mixer.widthPct).toBe(135);
+    expect(decoded.mixer.crossfeedLevel).toBe(3);
+    expect(decoded.mixer.customMatrix[0]).toBeCloseTo(0.85, 4);
+    expect(decoded.mixer.customMatrix[1]).toBe(0.0);
+    expect(decoded.mixer.customMatrix[2]).toBe(-4.0);
+    expect(decoded.mixer.customMatrix[3]).toBeCloseTo(0.95, 4);
+
+    // Short 26-byte mixer buffer (< 28 bytes needed for 4 floats) must return null instead of throwing RangeError
+    expect(decodeInputReport(new DataView(mixPkt.buffer, 0, 26))).toBeNull();
+
+    // Outbound-shaped 0x0B packet without 0xFD sub-tag at byte 3 must be ignored
+    const nonExt = new ArrayBuffer(64);
+    const ndv = new DataView(nonExt);
+    ndv.setUint16(0, WEBHID_MAGIC_16, true);
+    ndv.setUint8(2, CMD_SET_DYNAMICS);
+    ndv.setUint8(3, 0x02);
+    expect(decodeInputReport(ndv)).toBeNull();
+  });
+
+  it('handles clamp() edge cases, sanitizeImportedBands nulls, WAVE_FORMAT_EXTENSIBLE float32 WAV, and commented FIR text', () => {
+    expect(clamp(NaN, -24, 12)).toBe(-24);
+    expect(clamp(Infinity, -24, 12)).toBe(-24);
+    expect(clamp('', 20, 20000)).toBe(20);
+    expect(clamp(null, -12, 0)).toBe(-12);
+    expect(clamp('6.5', -24, 12)).toBe(6.5);
+
+    const bands = sanitizeImportedBands([
+      null,
+      'bad',
+      { type: 0, freq: 120, gain: 0, q: 1.2 },
+      { type: 99, freq: 50000, gain: 30, q: -1 },
+    ]);
+    expect(bands).toHaveLength(2);
+    expect(bands[0]).toEqual({ type: 0, freq: 120, gain: 0, q: 1.2 });
+    expect(bands[1]).toEqual({ type: 7, freq: 20000, gain: 12, q: 0.1 });
+    expect(sanitizeImportedBands([null, undefined])).toBeNull();
+
+    // Commented .txt FIR
+    const commentedTxt = new TextEncoder().encode(
+      '# REW Impulse Export 48kHz\n0.5, -0.25 // first two taps\n0.125 # tail\n'
+    ).buffer;
+    expect(parseFirFileBuffer('rew_ir.txt', commentedTxt)).toEqual([0.5, -0.25, 0.125]);
+
+    // WAVE_FORMAT_EXTENSIBLE (0xFFFE, 40-byte fmt chunk, SubFormat = 0x0003 IEEE float32) with opaque SAF filename
+    const extWav = new ArrayBuffer(12 + 48 + 8 + 8);
+    const wdv = new DataView(extWav);
+    [0x52, 0x49, 0x46, 0x46].forEach((b, i) => wdv.setUint8(i, b));
+    wdv.setUint32(4, extWav.byteLength - 8, true);
+    [0x57, 0x41, 0x56, 0x45, 0x66, 0x6d, 0x74, 0x20].forEach((b, i) => wdv.setUint8(8 + i, b));
+    wdv.setUint32(16, 40, true); // extensible fmt size = 40
+    wdv.setUint16(20, 0xfffe, true); // WAVE_FORMAT_EXTENSIBLE
+    wdv.setUint16(22, 1, true); // mono
+    wdv.setUint16(34, 32, true); // 32-bit
+    wdv.setUint16(36, 22, true); // cbSize = 22
+    wdv.setUint16(44, 0x0003, true); // SubFormat GUID prefix: IEEE float
+    [0x64, 0x61, 0x74, 0x61].forEach((b, i) => wdv.setUint8(60 + i, b));
+    wdv.setUint32(64, 8, true);
+    wdv.setFloat32(68, 0.75, true);
+    wdv.setFloat32(72, -0.125, true);
+
+    const extTaps = parseFirFileBuffer('document:100004921', extWav);
+    expect(extTaps).toHaveLength(2);
+    expect(extTaps[0]).toBeCloseTo(0.75, 5);
+    expect(extTaps[1]).toBeCloseTo(-0.125, 5);
   });
 });

@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   STARTER_CURVES,
   clamp,
@@ -35,6 +35,8 @@ import {
   encodeSetBandLive,
   encodeSetDspPro,
   encodeSetHarmonics,
+  sanitizeMixerConfig,
+  truncateUtf8,
 } from '../hid/protocol.js';
 import {
   computeRecommendedPreampDb,
@@ -45,6 +47,17 @@ import {
   sanitizeImportedBands,
   suggestSlotNameFromSource,
 } from '../io/fileParsers.js';
+
+function applyProfileBandUpdate(prev, decoded) {
+  const next =
+    decoded.numBands >= 1 && decoded.numBands <= 10 && prev.length !== decoded.numBands
+      ? resizeBandList(prev, decoded.numBands)
+      : cloneBands(prev);
+  if (decoded.bandIdx < next.length) {
+    next[decoded.bandIdx] = { ...decoded.band };
+  }
+  return next;
+}
 
 export function useAscendanceDevice({ onClearSelection } = {}) {
   const [linkedStereo, setLinkedStereo] = useState(true);
@@ -64,6 +77,7 @@ export function useAscendanceDevice({ onClearSelection } = {}) {
   const [logs, setLogs] = useState([]);
 
   const hidDeviceRef = useRef(null);
+  const sendQueueRef = useRef(Promise.resolve(false));
   const selectedChannelRef = useRef(selectedChannel);
   selectedChannelRef.current = selectedChannel;
 
@@ -74,15 +88,44 @@ export function useAscendanceDevice({ onClearSelection } = {}) {
     setLogs((prev) => [`[${time}] ${msg}`, ...prev].slice(0, 100));
   }, []);
 
-  const sendReport = useCallback(
-    async (bytes) => {
-      const dev = hidDeviceRef.current;
-      if (!dev || !dev.opened) return;
-      try {
-        await dev.sendReport(0x00, bytes);
-      } catch (e) {
-        appendLog(`HID send error: ${e.message}`);
+  useEffect(() => {
+    if (typeof navigator === 'undefined' || !navigator.hid) return undefined;
+    const onDisconnect = (evt) => {
+      const cur = hidDeviceRef.current;
+      if (
+        (cur && evt.device === cur) ||
+        (evt.device?.vendorId === 0x303a && evt.device?.productId === 0x4002 && cur)
+      ) {
+        cur.oninputreport = null;
+        hidDeviceRef.current = null;
+        sendQueueRef.current = Promise.resolve(false);
+        setConnected(false);
+        appendLog('USB DAC disconnected.');
       }
+    };
+    navigator.hid.addEventListener('disconnect', onDisconnect);
+    return () => {
+      navigator.hid.removeEventListener('disconnect', onDisconnect);
+    };
+  }, [appendLog]);
+
+  const sendReport = useCallback(
+    (bytes) => {
+      const dev = hidDeviceRef.current;
+      if (!dev || !dev.opened) return Promise.resolve(false);
+      const next = sendQueueRef.current.then(async () => {
+        const activeDev = hidDeviceRef.current;
+        if (!activeDev || !activeDev.opened) return false;
+        try {
+          await activeDev.sendReport(0x00, bytes);
+          return true;
+        } catch (e) {
+          appendLog(`HID send error: ${e.message}`);
+          return false;
+        }
+      });
+      sendQueueRef.current = next.catch(() => false);
+      return next;
     },
     [appendLog]
   );
@@ -135,27 +178,22 @@ export function useAscendanceDevice({ onClearSelection } = {}) {
       }
       setPreampDb(decoded.preampDb);
       if (decoded.activeSlot < 8) setActiveSlotIdx(decoded.activeSlot);
-      setMixer((prev) => ({
-        ...prev,
-        ...decoded.mixerPartial,
-      }));
+      setMixer((prev) =>
+        sanitizeMixerConfig({
+          ...prev,
+          ...decoded.mixerPartial,
+        })
+      );
 
       const isRightTarget = decoded.channel === CH_RIGHT && !decoded.linkedStereo;
-      const updateTarget = isRightTarget ? setRightBands : setLeftBands;
-
-      updateTarget((prev) => {
-        const next =
-          decoded.numBands >= 1 && decoded.numBands <= 10 && prev.length !== decoded.numBands
-            ? createDefaultBands(decoded.numBands)
-            : cloneBands(prev);
-        if (decoded.bandIdx < next.length) {
-          next[decoded.bandIdx] = { ...decoded.band };
-        }
+      if (isRightTarget) {
+        setRightBands((prev) => applyProfileBandUpdate(prev, decoded));
+      } else {
+        setLeftBands((prev) => applyProfileBandUpdate(prev, decoded));
         if (decoded.linkedStereo) {
-          setRightBands(cloneBands(next));
+          setRightBands((prev) => applyProfileBandUpdate(prev, decoded));
         }
-        return next;
-      });
+      }
 
       if (decoded.linkedStereo) {
         setSelectedChannel(CH_LINKED);
@@ -168,10 +206,19 @@ export function useAscendanceDevice({ onClearSelection } = {}) {
   const handleConnectToggle = useCallback(async () => {
     const curDev = hidDeviceRef.current;
     if (curDev) {
-      await curDev.close();
-      hidDeviceRef.current = null;
-      setConnected(false);
-      appendLog('Disconnected from device.');
+      curDev.oninputreport = null;
+      try {
+        if (curDev.opened) {
+          await curDev.close();
+        }
+      } catch (err) {
+        appendLog(`Close notice: ${err.message}`);
+      } finally {
+        hidDeviceRef.current = null;
+        sendQueueRef.current = Promise.resolve(false);
+        setConnected(false);
+        appendLog('Disconnected from device.');
+      }
       return;
     }
     if (!navigator.hid) {
@@ -188,9 +235,12 @@ export function useAscendanceDevice({ onClearSelection } = {}) {
         if (devices.length === 0) return;
         device = devices[0];
       }
-      await device.open();
+      if (!device.opened) {
+        await device.open();
+      }
       device.oninputreport = handleInputReport;
       hidDeviceRef.current = device;
+      sendQueueRef.current = Promise.resolve(true);
       setConnected(true);
       appendLog(`Connected to ${device.productName || 'ASCENDANCE Hi-Fi DAC'}`);
       await fetchAllSlotState();
@@ -309,7 +359,7 @@ export function useAscendanceDevice({ onClearSelection } = {}) {
     const next = !abBypass;
     setAbBypass(next);
     await sendReport(encodeAbBypass(next));
-    appendLog(next ? 'A/B Compare: EQ BYPASSED (Preamp-normalized flat)' : 'A/B Compare: EQ ACTIVE');
+    appendLog(next ? 'A/B Compare: EQ BYPASSED (True Flat Reference)' : 'A/B Compare: EQ ACTIVE');
   }, [abBypass, appendLog, sendReport]);
 
   const handleChangePreamp = useCallback(
@@ -334,9 +384,9 @@ export function useAscendanceDevice({ onClearSelection } = {}) {
 
   const handleRenameSlot = useCallback(async () => {
     const current = slotNames[activeSlotIdx] || `Slot ${activeSlotIdx + 1}`;
-    const entered = prompt(`Rename Slot ${activeSlotIdx + 1} (max 16 chars):`, current);
+    const entered = prompt(`Rename Slot ${activeSlotIdx + 1} (max 16 UTF-8 bytes):`, current);
     if (entered === null) return;
-    const trimmed = entered.trim().slice(0, 16) || `Slot ${activeSlotIdx + 1}`;
+    const trimmed = truncateUtf8(entered, 16) || `Slot ${activeSlotIdx + 1}`;
     setSlotNames((prev) => prev.map((n, idx) => (idx === activeSlotIdx ? trimmed : n)));
     await sendReport(encodeRenameSlot(activeSlotIdx, trimmed));
     appendLog(`Renamed Slot ${activeSlotIdx + 1} to "${trimmed}" and saved to DAC.`);
@@ -402,9 +452,10 @@ export function useAscendanceDevice({ onClearSelection } = {}) {
       alert('Please connect to ASCENDANCE DAC via USB first.');
       return;
     }
-    await sendReport(encodeSaveToPreset());
-    appendLog(`Saved Slot ${activeSlotIdx + 1} (${slotNames[activeSlotIdx]}), Dynamics & Harmonics to DAC!`);
-    alert('Settings permanently saved to DAC!');
+    if (await sendReport(encodeSaveToPreset())) {
+      appendLog(`Saved Slot ${activeSlotIdx + 1} (${slotNames[activeSlotIdx]}), Dynamics & Harmonics to DAC!`);
+      alert('Settings permanently saved to DAC!');
+    }
   }, [activeSlotIdx, appendLog, sendReport, slotNames]);
 
   const handleImportFile = useCallback(
@@ -418,10 +469,12 @@ export function useAscendanceDevice({ onClearSelection } = {}) {
         try {
           const obj = JSON.parse(text);
           const nextPreamp =
-            typeof obj.preampDb === 'number' ? clamp(obj.preampDb, -12.0, 0.0) : preampDb;
+            typeof obj.preampDb === 'number' && Number.isFinite(obj.preampDb)
+              ? clamp(obj.preampDb, -12.0, 0.0)
+              : preampDb;
           const nextL = sanitizeImportedBands(obj.leftBands) || leftBands;
           const nextR = sanitizeImportedBands(obj.rightBands) || cloneBands(nextL);
-          const nextMixer = obj.mixer ? { ...mixer, ...obj.mixer } : mixer;
+          const nextMixer = obj.mixer ? sanitizeMixerConfig({ ...mixer, ...obj.mixer }) : mixer;
           const wantLinked = obj.linkedStereo !== false;
 
           setPreampDb(nextPreamp);
@@ -484,16 +537,17 @@ export function useAscendanceDevice({ onClearSelection } = {}) {
       for (let i = 0; i < nextBands.length; i++) {
         await sendReport(encodeSetBandLive(i, selectedChannel, nextBands[i]));
       }
-      if (slotName) {
+      const safeSlot = truncateUtf8(slotName, 16);
+      if (safeSlot) {
         setSlotNames((prev) => {
           const next = [...prev];
-          next[activeSlotIdx] = slotName;
+          next[activeSlotIdx] = safeSlot;
           return next;
         });
-        await sendReport(encodeRenameSlot(activeSlotIdx, slotName));
+        await sendReport(encodeRenameSlot(activeSlotIdx, safeSlot));
       }
       appendLog(
-        `AutoEQ Quick-Import: ${nextBands.length} bands (Preamp ${nextPreamp.toFixed(1)} dB${slotName ? `, Slot -> "${slotName}"` : ''}).`
+        `AutoEQ Quick-Import: ${nextBands.length} bands (Preamp ${nextPreamp.toFixed(1)} dB${safeSlot ? `, Slot -> "${safeSlot}"` : ''}).`
       );
     },
     [activeSlotIdx, appendLog, replaceActiveBands, selectedChannel, sendReport]
@@ -527,8 +581,9 @@ export function useAscendanceDevice({ onClearSelection } = {}) {
 
   const handleChangeMixer = useCallback(
     (nextMixer) => {
-      setMixer(nextMixer);
-      sendReport(encodeMixerConfig(nextMixer));
+      const safe = sanitizeMixerConfig(nextMixer);
+      setMixer(safe);
+      sendReport(encodeMixerConfig(safe));
     },
     [sendReport]
   );
@@ -582,6 +637,18 @@ export function useAscendanceDevice({ onClearSelection } = {}) {
         appendLog(`FIR notice: truncated ${taps.length} taps to ${maxCap} for ${sampleRateHz} Hz.`);
         taps = taps.slice(0, maxCap);
       }
+      if (!hidDeviceRef.current?.opened) {
+        appendLog('Connect USB DAC first to upload FIR impulse taps.');
+        alert('Please connect to ASCENDANCE DAC via USB before uploading FIR impulse taps.');
+        return;
+      }
+      const packets = encodeFirChunkPackets(selectedChannel, taps, true);
+      for (const pkt of packets) {
+        if (!(await sendReport(pkt))) {
+          appendLog('FIR upload aborted due to USB write error.');
+          return;
+        }
+      }
       setDynamics((prev) => ({
         ...prev,
         firTapsL: selectedChannel === CH_LINKED || selectedChannel === CH_LEFT ? taps.length : prev.firTapsL,
@@ -589,14 +656,20 @@ export function useAscendanceDevice({ onClearSelection } = {}) {
           selectedChannel === CH_LINKED || selectedChannel === CH_RIGHT ? taps.length : prev.firTapsR,
         firEnabled: true,
       }));
-      const packets = encodeFirChunkPackets(selectedChannel, taps, true);
-      for (const pkt of packets) await sendReport(pkt);
       appendLog(`Uploaded ${taps.length}-tap FIR impulse from ${file.name} to Ch${selectedChannel}.`);
     },
     [appendLog, sampleRateHz, selectedChannel, sendReport]
   );
 
   const handleClearFir = useCallback(async () => {
+    if (hidDeviceRef.current?.opened) {
+      for (const pkt of encodeFirChunkPackets(selectedChannel, [], true)) {
+        if (!(await sendReport(pkt))) {
+          appendLog('FIR clear failed due to USB write error.');
+          return;
+        }
+      }
+    }
     setDynamics((prev) => {
       const nextL = selectedChannel === CH_LINKED || selectedChannel === CH_LEFT ? 0 : prev.firTapsL;
       const nextR = selectedChannel === CH_LINKED || selectedChannel === CH_RIGHT ? 0 : prev.firTapsR;
@@ -607,9 +680,6 @@ export function useAscendanceDevice({ onClearSelection } = {}) {
         firEnabled: nextL === 0 && nextR === 0 ? false : prev.firEnabled,
       };
     });
-    for (const pkt of encodeFirChunkPackets(selectedChannel, [], true)) {
-      await sendReport(pkt);
-    }
     appendLog(`Cleared FIR impulse on Ch${selectedChannel}.`);
   }, [appendLog, selectedChannel, sendReport]);
 

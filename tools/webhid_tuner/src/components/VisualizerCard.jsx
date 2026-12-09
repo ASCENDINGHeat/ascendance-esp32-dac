@@ -34,7 +34,12 @@ export function VisualizerCard({
   }, [preampDb]);
 
   const commitPreamp = () => {
-    const val = Math.round(clamp(parseFloat(preampDraft), -12.0, 0.0) * 10) / 10;
+    const parsed = parseFloat(preampDraft);
+    if (!Number.isFinite(parsed)) {
+      setPreampDraft(preampDb.toFixed(1));
+      return;
+    }
+    const val = Math.round(clamp(parsed, -12.0, 0.0) * 10) / 10;
     setPreampDraft(val.toFixed(1));
     onChangePreamp(val);
   };
@@ -45,7 +50,7 @@ export function VisualizerCard({
         <span>Frequency Response Visualizer</span>
         <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
           <div className="trace-toggles">
-            <label title="Overlay unwrapped phase response (-180° to +180°)">
+            <label title="Overlay wrapped phase response (-180° to +180°)">
               <input
                 type="checkbox"
                 id="chkPhase"

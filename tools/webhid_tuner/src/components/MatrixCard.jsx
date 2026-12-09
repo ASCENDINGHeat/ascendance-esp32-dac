@@ -1,7 +1,22 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { clamp } from '../dsp/biquad.js';
 
 export function MatrixCard({ mixer, onChangeMixer }) {
+  const [cellDrafts, setCellDrafts] = useState(() =>
+    [0, 1, 2, 3].map((i) => Number(mixer.customMatrix?.[i] ?? (i === 0 || i === 3 ? 1 : 0)).toFixed(2))
+  );
+  const [focusedIdx, setFocusedIdx] = useState(-1);
+
+  useEffect(() => {
+    setCellDrafts((prev) =>
+      [0, 1, 2, 3].map((i) =>
+        i === focusedIdx
+          ? prev[i]
+          : Number(mixer.customMatrix?.[i] ?? (i === 0 || i === 3 ? 1 : 0)).toFixed(2)
+      )
+    );
+  }, [mixer.customMatrix, focusedIdx]);
+
   const balanceText =
     mixer.balance === 0
       ? 'Center (0)'
@@ -9,8 +24,26 @@ export function MatrixCard({ mixer, onChangeMixer }) {
       ? `L ${Math.abs(mixer.balance)}%`
       : `R ${mixer.balance}%`;
 
-  const updateMatrixCell = (idx, raw) => {
-    const val = clamp(parseFloat(raw) || 0, -4, 4);
+  const handleDraftChange = (idx, raw) => {
+    setCellDrafts((prev) => prev.map((v, i) => (i === idx ? raw : v)));
+    const parsed = parseFloat(raw);
+    if (Number.isFinite(parsed) && parsed >= -4 && parsed <= 4) {
+      const nextMat = [...mixer.customMatrix];
+      nextMat[idx] = parsed;
+      onChangeMixer({ ...mixer, mode: 5, customMatrix: nextMat });
+    }
+  };
+
+  const commitMatrixCell = (idx) => {
+    setFocusedIdx(-1);
+    const parsed = parseFloat(cellDrafts[idx]);
+    if (!Number.isFinite(parsed)) {
+      const fallback = Number(mixer.customMatrix?.[idx] ?? (idx === 0 || idx === 3 ? 1 : 0));
+      setCellDrafts((prev) => prev.map((v, i) => (i === idx ? fallback.toFixed(2) : v)));
+      return;
+    }
+    const val = Math.round(clamp(parsed, -4, 4) * 100) / 100;
+    setCellDrafts((prev) => prev.map((v, i) => (i === idx ? val.toFixed(2) : v)));
     const nextMat = [...mixer.customMatrix];
     nextMat[idx] = val;
     onChangeMixer({ ...mixer, mode: 5, customMatrix: nextMat });
@@ -129,8 +162,13 @@ export function MatrixCard({ mixer, onChangeMixer }) {
                 min={-4}
                 max={4}
                 style={{ width: '58px' }}
-                value={Number(mixer.customMatrix[idx] ?? 0).toFixed(2)}
-                onChange={(e) => updateMatrixCell(idx, e.target.value)}
+                value={cellDrafts[idx] ?? '0.00'}
+                onFocus={() => setFocusedIdx(idx)}
+                onChange={(e) => handleDraftChange(idx, e.target.value)}
+                onBlur={() => commitMatrixCell(idx)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') e.currentTarget.blur();
+                }}
               />
             </div>
           ))}

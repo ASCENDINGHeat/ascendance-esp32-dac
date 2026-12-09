@@ -115,17 +115,27 @@ export function exportEqualizerApoText(bands, preampDb) {
 
 export function sanitizeImportedBands(rawBands) {
   if (!Array.isArray(rawBands) || rawBands.length === 0) return null;
-  return rawBands.slice(0, 10).map((b) => ({
-    type: clamp(parseInt(b.type, 10) || 0, 0, 7),
-    freq: clamp(Math.round(b.freq || 1000), 20, 20000),
-    gain: clamp(Number(b.gain || 0), -24, 12),
-    q: clamp(Number(b.q || 0.71), 0.1, 10),
-  }));
+  const valid = rawBands
+    .filter((b) => b && typeof b === 'object')
+    .slice(0, 10)
+    .map((b) => {
+      const t = Number.parseInt(b.type, 10);
+      const f = Number(b.freq);
+      const g = Number(b.gain);
+      const q = Number(b.q);
+      return {
+        type: Number.isFinite(t) ? clamp(t, 0, 7) : 1,
+        freq: Number.isFinite(f) ? clamp(Math.round(f), 20, 20000) : 1000,
+        gain: Number.isFinite(g) ? clamp(g, -24, 12) : 0.0,
+        q: Number.isFinite(q) ? clamp(q, 0.1, 10) : 0.71,
+      };
+    });
+  return valid.length > 0 ? valid : null;
 }
 
 export function parseFirFileBuffer(fileName, arrayBuf) {
-  const lower = fileName.toLowerCase();
-  if (lower.endsWith('.wav') && arrayBuf.byteLength >= 44) {
+  if (!arrayBuf || arrayBuf.byteLength === 0) return [];
+  if (arrayBuf.byteLength >= 44) {
     const dv = new DataView(arrayBuf);
     const riff = String.fromCharCode(dv.getUint8(0), dv.getUint8(1), dv.getUint8(2), dv.getUint8(3));
     const wave = String.fromCharCode(dv.getUint8(8), dv.getUint8(9), dv.getUint8(10), dv.getUint8(11));
@@ -144,42 +154,60 @@ export function parseFirFileBuffer(fileName, arrayBuf) {
         );
         const sz = dv.getUint32(pos + 4, true);
         const dataOff = pos + 8;
-        if (id === 'fmt ' && sz >= 16) {
+        if (id === 'fmt ' && sz >= 16 && dataOff + 16 <= arrayBuf.byteLength) {
           audioFmt = dv.getUint16(dataOff, true);
           channels = dv.getUint16(dataOff + 2, true);
           bits = dv.getUint16(dataOff + 14, true);
+          if (audioFmt === 0xfffe && sz >= 40 && dataOff + 40 <= arrayBuf.byteLength) {
+            audioFmt = dv.getUint16(dataOff + 24, true);
+          }
         } else if (id === 'data') {
           const bytesPerSample = Math.max(1, bits >> 3);
           const frameBytes = bytesPerSample * Math.max(1, channels);
-          const numFrames = Math.floor(Math.min(sz, arrayBuf.byteLength - dataOff) / frameBytes);
+          const availBytes = Math.max(0, Math.min(sz, arrayBuf.byteLength - dataOff));
+          const numFrames = Math.floor(availBytes / frameBytes);
           for (let f = 0; f < numFrames; f++) {
             const off = dataOff + f * frameBytes;
-            let val = 0.0;
+            let val = NaN;
             if (audioFmt === 3 && bits === 32) {
               val = dv.getFloat32(off, true);
-            } else if (bits === 16) {
+            } else if (audioFmt === 3 && bits === 64) {
+              val = dv.getFloat64(off, true);
+            } else if (audioFmt === 1 && bits === 8) {
+              val = (dv.getUint8(off) - 128) / 128.0;
+            } else if (audioFmt === 1 && bits === 16) {
               val = dv.getInt16(off, true) / 32768.0;
-            } else if (bits === 24) {
+            } else if (audioFmt === 1 && bits === 24) {
               const b0 = dv.getUint8(off);
               const b1 = dv.getUint8(off + 1);
               const b2 = dv.getInt8(off + 2);
               val = (b0 | (b1 << 8) | (b2 << 16)) / 8388608.0;
-            } else if (bits === 32) {
+            } else if (audioFmt === 1 && bits === 32) {
               val = dv.getInt32(off, true) / 2147483648.0;
             }
-            taps.push(val);
+            if (Number.isFinite(val)) {
+              taps.push(val);
+            }
           }
           break;
         }
-        pos = dataOff + sz + (sz & 1);
+        const nextPos = dataOff + sz + (sz & 1);
+        if (nextPos <= pos) break;
+        pos = nextPos;
       }
       return taps;
     }
   }
   const text = new TextDecoder().decode(arrayBuf);
-  return text
+  const stripped = text
+    .split(/\r?\n/)
+    .map((line) => line.replace(/(?:#|\/\/).*$/, '').trim())
+    .filter(Boolean)
+    .join(' ');
+  if (!stripped) return [];
+  return stripped
     .split(/[\s,;]+/)
-    .map((s) => parseFloat(s.trim()))
+    .map((s) => Number(s.trim()))
     .filter((n) => Number.isFinite(n));
 }
 
