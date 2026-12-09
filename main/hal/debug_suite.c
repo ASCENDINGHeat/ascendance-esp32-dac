@@ -246,7 +246,7 @@ static bool send_debug_telemetry(void)
 
     uint32_t clips    = atomic_load_explicit(&s_clip_blocks, memory_order_relaxed);
     uint32_t lims     = atomic_load_explicit(&s_lim_blocks, memory_order_relaxed);
-    uint32_t free_ram = (uint32_t)esp_heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+    uint32_t free_ram = (uint32_t)heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
 
     uint16_t hwm_c1 = 0;
     uint16_t hwm_c0 = 0;
