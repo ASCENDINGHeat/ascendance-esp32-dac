@@ -98,7 +98,7 @@ object EqualizerApoCodec {
                     .trim()
             }
         }
-        return raw.take(16).trim()
+        return com.ascendance.dac.usb.PeqPacketCodec.truncateUtf8Bytes(raw, 16)
     }
 
     fun computeRecommendedPreampDb(bands: List<PeqBand>, sampleRateHz: Int = 48000): Float {
@@ -123,7 +123,8 @@ object EqualizerApoCodec {
     }
 
     fun parseEqualizerApoText(text: String, fallbackPreampDb: Float = 0.0f): ApoParseResult {
-        var parsedPreamp = fallbackPreampDb.coerceIn(DspDefaults.MIN_PREAMP_DB, DspDefaults.MAX_PREAMP_DB)
+        val safeFallback = if (fallbackPreampDb.isFinite()) fallbackPreampDb else 0.0f
+        var parsedPreamp = safeFallback.coerceIn(DspDefaults.MIN_PREAMP_DB, DspDefaults.MAX_PREAMP_DB)
         var hasExplicitPreamp = false
         val parsedBands = mutableListOf<PeqBand>()
 
@@ -133,7 +134,7 @@ object EqualizerApoCodec {
 
             val preampMatch = PREAMP_REGEX.find(line)
             if (preampMatch != null) {
-                val v = preampMatch.groupValues[1].toFloatOrNull() ?: parsedPreamp
+                val v = preampMatch.groupValues[1].toFloatOrNull()?.takeIf { it.isFinite() } ?: parsedPreamp
                 parsedPreamp = v.coerceIn(DspDefaults.MIN_PREAMP_DB, DspDefaults.MAX_PREAMP_DB)
                 hasExplicitPreamp = true
                 continue
@@ -144,12 +145,12 @@ object EqualizerApoCodec {
                 val isOn = filterMatch.groupValues[1].equals("ON", ignoreCase = true)
                 val code = filterMatch.groupValues[2].uppercase()
                 val mappedType = if (isOn) (TYPE_MAP[code] ?: FilterType.PEAKING.code) else FilterType.BYPASS.code
-                val freq = (filterMatch.groupValues[3].toFloatOrNull() ?: 1000f)
+                val freq = (filterMatch.groupValues[3].toFloatOrNull()?.takeIf { it.isFinite() } ?: 1000f)
                     .roundToInt()
                     .coerceIn(DspDefaults.MIN_FREQ_HZ, DspDefaults.MAX_FREQ_HZ)
-                val gain = (filterMatch.groupValues[4].takeIf { it.isNotEmpty() }?.toFloatOrNull() ?: 0.0f)
+                val gain = (filterMatch.groupValues[4].takeIf { it.isNotEmpty() }?.toFloatOrNull()?.takeIf { it.isFinite() } ?: 0.0f)
                     .coerceIn(DspDefaults.MIN_GAIN_DB, DspDefaults.MAX_GAIN_DB)
-                val q = (filterMatch.groupValues[5].takeIf { it.isNotEmpty() }?.toFloatOrNull() ?: 0.71f)
+                val q = (filterMatch.groupValues[5].takeIf { it.isNotEmpty() }?.toFloatOrNull()?.takeIf { it.isFinite() } ?: 0.71f)
                     .coerceIn(DspDefaults.MIN_Q, DspDefaults.MAX_Q)
                 parsedBands.add(PeqBand(type = mappedType, freq = freq, gain = gain, q = q))
             }
@@ -185,8 +186,9 @@ object EqualizerApoCodec {
 
     fun importSnapshotJson(text: String): WebHidSnapshotJson {
         val decoded = json.decodeFromString<WebHidSnapshotJson>(text)
+        val safePreamp = if (decoded.preampDb.isFinite()) decoded.preampDb else 0.0f
         return decoded.copy(
-            preampDb = decoded.preampDb.coerceIn(DspDefaults.MIN_PREAMP_DB, DspDefaults.MAX_PREAMP_DB),
+            preampDb = safePreamp.coerceIn(DspDefaults.MIN_PREAMP_DB, DspDefaults.MAX_PREAMP_DB),
             leftBands = decoded.leftBands.take(DspDefaults.MAX_BANDS).map { it.clamped() }
                 .ifEmpty { DspDefaults.createDefaultBands(5) },
             rightBands = decoded.rightBands.take(DspDefaults.MAX_BANDS).map { it.clamped() }

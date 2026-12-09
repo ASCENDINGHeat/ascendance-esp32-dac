@@ -190,7 +190,7 @@ fun PresetsTab(
                         Text("Save to DAC", fontSize = 12.sp)
                     }
                     OutlinedButton(onClick = onResetFlat, modifier = Modifier.weight(0.75f)) {
-                        Text("Flatten Band", fontSize = 11.sp)
+                        Text("Flatten Bands", fontSize = 11.sp)
                     }
                 }
             }

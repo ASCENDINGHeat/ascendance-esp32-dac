@@ -32,6 +32,7 @@ import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -39,6 +40,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontFamily
@@ -226,18 +228,39 @@ private fun MatrixCoeffField(
     modifier: Modifier = Modifier,
     onCommit: (Float) -> Unit
 ) {
-    var text by remember(value) { mutableStateOf(String.format(Locale.US, "%.2f", value)) }
+    var isFocused by remember { mutableStateOf(false) }
+    var text by remember { mutableStateOf(String.format(Locale.US, "%.2f", value)) }
+
+    LaunchedEffect(value, isFocused) {
+        if (!isFocused) {
+            text = String.format(Locale.US, "%.2f", value)
+        }
+    }
+
     OutlinedTextField(
         value = text,
         onValueChange = { raw ->
             text = raw
-            raw.toFloatOrNull()?.let { parsed ->
+            raw.trim().toFloatOrNull()?.let { parsed ->
                 if (parsed.isFinite()) onCommit(parsed.coerceIn(-4.0f, 4.0f))
             }
         },
         label = { Text(label, fontSize = 11.sp) },
         singleLine = true,
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-        modifier = modifier
+        modifier = modifier.onFocusChanged { focusState ->
+            val nowFocused = focusState.isFocused
+            if (isFocused && !nowFocused) {
+                val parsed = text.trim().toFloatOrNull()
+                if (parsed != null && parsed.isFinite()) {
+                    val clamped = parsed.coerceIn(-4.0f, 4.0f)
+                    onCommit(clamped)
+                    text = String.format(Locale.US, "%.2f", clamped)
+                } else {
+                    text = String.format(Locale.US, "%.2f", value)
+                }
+            }
+            isFocused = nowFocused
+        }
     )
 }

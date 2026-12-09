@@ -43,12 +43,14 @@ object BiquadMath {
     fun calcBiquadCoeffs(band: PeqBand, sampleRateHz: Int): BiquadCoeffs {
         val filterType = band.filterType
         if (filterType == FilterType.BYPASS) return BiquadCoeffs.PASSTHROUGH
-        if (filterType.usesGain && abs(band.gain) < 0.05f) return BiquadCoeffs.PASSTHROUGH
+        val rawGain = if (band.gain.isFinite()) band.gain else 0.0f
+        val rawQ = if (band.q.isFinite()) band.q else 0.71f
+        if (filterType.usesGain && abs(rawGain) < 0.05f) return BiquadCoeffs.PASSTHROUGH
 
         val fs = sampleRateHz.coerceIn(8000, 192000).toDouble()
         val f0 = band.freq.toDouble().coerceIn(10.0, fs * 0.49)
-        val q = band.q.toDouble().coerceIn(0.05, 10.0)
-        val g = band.gain.toDouble().coerceIn(DspDefaults.MIN_GAIN_DB.toDouble(), DspDefaults.MAX_GAIN_DB.toDouble())
+        val q = rawQ.toDouble().coerceIn(0.05, 10.0)
+        val g = rawGain.toDouble().coerceIn(DspDefaults.MIN_GAIN_DB.toDouble(), DspDefaults.MAX_GAIN_DB.toDouble())
 
         val omega = (2.0 * PI * f0) / fs
         val cosW = cos(omega)
@@ -194,10 +196,11 @@ object BiquadMath {
         var prevPhase = 0.0
         var prevOmega = 0.0
 
+        val safePreamp = if (preampDb.isFinite()) preampDb.toDouble() else 0.0
         for (i in 0..steps) {
             val freq = kotlin.math.exp(logMin + (i.toDouble() / steps) * (logMax - logMin))
             val res = evalCoeffsAtFreq(coeffs, freq, sampleRateHz)
-            val totalDb = res.magDb + preampDb.toDouble()
+            val totalDb = res.magDb + safePreamp
             val omega = 2.0 * PI * freq
             val gdMs = if (i > 0 && omega > prevOmega) {
                 var dPhase = res.phaseRad - prevPhase

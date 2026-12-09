@@ -15,7 +15,7 @@ internal object HidStateReducer {
             if (msg.activeSlot in updatedNames.indices) {
                 updatedNames[msg.activeSlot] = msg.slotName
             }
-            val unifiedAutoPreamp = msg.dynamics.autoPreampEnabled
+            val unifiedAutoPreamp = msg.dynamics.autoPreampEnabled || msg.dspPro.autoPreampEnabled
             state.copy(
                 activePresetSlot = msg.activeSlot,
                 slotNames = updatedNames,
@@ -44,6 +44,7 @@ internal object HidStateReducer {
                 state.selectedChannel == PeqChannel.LINKED -> PeqChannel.LEFT
                 else -> state.selectedChannel
             }
+            val activeTarget = if (nextChannel == PeqChannel.RIGHT && !msg.linkedStereo) nextRight else nextLeft
             state.copy(
                 sampleRateHz = newRate,
                 linkedStereo = msg.linkedStereo,
@@ -53,7 +54,7 @@ internal object HidStateReducer {
                 leftBands = nextLeft,
                 rightBands = nextRight,
                 selectedChannel = nextChannel,
-                selectedBandIdx = state.selectedBandIdx.coerceIn(0, nextLeft.lastIndex),
+                selectedBandIdx = state.selectedBandIdx.coerceIn(0, maxOf(0, activeTarget.lastIndex)),
                 mixer = state.mixer.copy(
                     mode = msg.mixerMode,
                     balance = msg.mixerBalance,

@@ -1,5 +1,6 @@
 package com.ascendance.dac
 
+import com.ascendance.dac.dsp.BiquadMath
 import com.ascendance.dac.model.DspDefaults
 import com.ascendance.dac.model.DspProConfig
 import com.ascendance.dac.model.DynamicsConfig
@@ -12,6 +13,9 @@ import com.ascendance.dac.model.MixerMode
 import com.ascendance.dac.model.OledViewMode
 import com.ascendance.dac.model.PeqBand
 import com.ascendance.dac.model.PeqChannel
+import com.ascendance.dac.ui.DacUiState
+import com.ascendance.dac.ui.HidStateReducer
+import com.ascendance.dac.ui.PresetImportExportUseCase
 import com.ascendance.dac.ui.theme.AppThemeMode
 import com.ascendance.dac.usb.HidIncomingMessage
 import com.ascendance.dac.usb.PeqPacketCodec
@@ -19,6 +23,7 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.nio.ByteBuffer
@@ -460,5 +465,181 @@ class PeqPacketCodecTest {
         assertEquals(72, extMsg.dspPro.dynamicBassAmountPct)
         assertEquals(0, extMsg.dspPro.outputTrimLevel)
         assertEquals(4500, extMsg.harmonics.exciterFreqHz)
+    }
+
+    @Test
+    fun parsesSafHeaderMagicWavExtensibleSigned24AndCommentedTextFir() {
+        // 1. Standard IEEE float32 WAV with opaque SAF document name (no .wav extension) + NaN filtering
+        val floatWav = ByteBuffer.allocate(44 + 12).order(ByteOrder.LITTLE_ENDIAN).apply {
+            put("RIFF".toByteArray(Charsets.US_ASCII))
+            putInt(36 + 12)
+            put("WAVE".toByteArray(Charsets.US_ASCII))
+            put("fmt ".toByteArray(Charsets.US_ASCII))
+            putInt(16)
+            putShort(3) // IEEE float
+            putShort(1) // mono
+            putInt(48000)
+            putInt(48000 * 4)
+            putShort(4)
+            putShort(32)
+            put("data".toByteArray(Charsets.US_ASCII))
+            putInt(12)
+            putFloat(0.5f)
+            putFloat(Float.NaN)
+            putFloat(-0.25f)
+        }.array()
+        val safTaps = PresetImportExportUseCase.parseFirImpulseBytes(floatWav, "document:10492")
+        assertEquals(2, safTaps.size)
+        assertEquals(0.5f, safTaps[0], 1e-6f)
+        assertEquals(-0.25f, safTaps[1], 1e-6f)
+
+        // 2. WAVE_FORMAT_EXTENSIBLE (0xFFFE) 40-byte fmt chunk with IEEE float SubFormat = 0x0003
+        val extWav = ByteBuffer.allocate(12 + 48 + 8 + 8).order(ByteOrder.LITTLE_ENDIAN).apply {
+            put("RIFF".toByteArray(Charsets.US_ASCII))
+            putInt(4 + 48 + 16)
+            put("WAVE".toByteArray(Charsets.US_ASCII))
+            put("fmt ".toByteArray(Charsets.US_ASCII))
+            putInt(40)
+            putShort(0xFFFE.toShort()) // WAVE_FORMAT_EXTENSIBLE
+            putShort(1)
+            putInt(48000)
+            putInt(48000 * 4)
+            putShort(4)
+            putShort(32)
+            putShort(22) // cbSize
+            putShort(32) // wValidBitsPerSample
+            putInt(0x04) // dwChannelMask
+            putShort(0x0003) // SubFormat GUID head = IEEE float
+            put(ByteArray(14))
+            put("data".toByteArray(Charsets.US_ASCII))
+            putInt(8)
+            putFloat(0.75f)
+            putFloat(-0.125f)
+        }.array()
+        val extTaps = PresetImportExportUseCase.parseFirImpulseBytes(extWav, "msf:8831")
+        assertEquals(2, extTaps.size)
+        assertEquals(0.75f, extTaps[0], 1e-6f)
+        assertEquals(-0.125f, extTaps[1], 1e-6f)
+
+        // 3. Signed 24-bit PCM (+0.5 = 0x400000, -0.5 = 0xC00000)
+        val pcm24Wav = ByteBuffer.allocate(44 + 6).order(ByteOrder.LITTLE_ENDIAN).apply {
+            put("RIFF".toByteArray(Charsets.US_ASCII))
+            putInt(36 + 6)
+            put("WAVE".toByteArray(Charsets.US_ASCII))
+            put("fmt ".toByteArray(Charsets.US_ASCII))
+            putInt(16)
+            putShort(1) // PCM
+            putShort(1)
+            putInt(48000)
+            putInt(48000 * 3)
+            putShort(3)
+            putShort(24)
+            put("data".toByteArray(Charsets.US_ASCII))
+            putInt(6)
+            put(0x00); put(0x00); put(0x40) // +0.5
+            put(0x00); put(0x00); put(0xC0.toByte()) // -0.5
+        }.array()
+        val pcm24Taps = PresetImportExportUseCase.parseFirImpulseBytes(pcm24Wav, "impulse")
+        assertEquals(2, pcm24Taps.size)
+        assertEquals(0.5f, pcm24Taps[0], 1e-5f)
+        assertEquals(-0.5f, pcm24Taps[1], 1e-5f)
+
+        // 4. Commented .txt FIR impulse (must ignore numbers inside # and // comments)
+        val txtBytes = """
+            # REW FIR export 48000 Hz 256 taps
+            0.25, -0.5 // tap 1 & tap 2
+            // full comment line 999
+            0.125 # trailing note 42
+        """.trimIndent().toByteArray(Charsets.UTF_8)
+        val txtTaps = PresetImportExportUseCase.parseFirImpulseBytes(txtBytes, "fir.txt")
+        assertArrayEquals(floatArrayOf(0.25f, -0.5f, 0.125f), txtTaps, 1e-6f)
+    }
+
+    @Test
+    fun clampsNonFiniteFloatsAndTruncatesUtf8SlotNamesOnCodePointBoundaries() {
+        val nanBand = PeqBand(
+            type = FilterType.PEAKING.code,
+            freq = 1000,
+            gain = Float.NaN,
+            q = Float.POSITIVE_INFINITY
+        ).clamped()
+        assertEquals(0.0f, nanBand.gain, 1e-6f)
+        assertEquals(0.71f, nanBand.q, 1e-6f)
+
+        val liveBandPkt = PeqPacketCodec.buildSetBandLive(0, PeqChannel.LINKED, nanBand)
+        assertEquals(64, liveBandPkt.size)
+
+        val preampPkt = PeqPacketCodec.buildSetPreampLive(Float.NaN)
+        val preampBb = ByteBuffer.wrap(preampPkt).order(ByteOrder.LITTLE_ENDIAN)
+        assertEquals(0, preampBb.getShort(8).toInt())
+
+        val curve = BiquadMath.sampleCurve(
+            bands = listOf(PeqBand(FilterType.PEAKING.code, 1000, Float.NaN, Float.NaN)),
+            preampDb = Float.NaN,
+            abBypass = false,
+            sampleRateHz = 48000,
+            steps = 16
+        )
+        assertTrue(curve.all { it.magDb.isFinite() && it.phaseDeg.isFinite() && it.groupDelayMs.isFinite() })
+
+        // 4-byte emoji surrogate pairs: 5 emojis = 20 UTF-8 bytes -> truncated cleanly to 4 emojis (16 bytes)
+        val emojiTrunc = PeqPacketCodec.truncateUtf8Bytes("🎧🎧🎧🎧🎧", 16)
+        assertEquals("🎧🎧🎧🎧", emojiTrunc)
+        assertEquals(16, emojiTrunc.toByteArray(Charsets.UTF_8).size)
+
+        // 3-byte CJK code points: 5 chars (15 bytes) + 'A' (1 byte) = 16 bytes; trailing 'B' dropped cleanly
+        val cjkPkt = PeqPacketCodec.buildRenameSlot(2, "音楽スタジオAB")
+        val rawName = cjkPkt.copyOfRange(12, 28)
+        val decodedName = String(rawName, Charsets.UTF_8)
+        assertEquals("音楽スタジオA", decodedName)
+        assertFalse(decodedName.contains('\uFFFD'))
+
+        // Non-0xFD CMD_SET_DYNAMICS packets or short <28-byte buffers return null
+        val nonExtDyn = PeqPacketCodec.buildSetDynamics(DynamicsConfig())
+        assertNull(PeqPacketCodec.parseReport(nonExtDyn))
+        assertNull(PeqPacketCodec.parseReport(ByteArray(20)))
+    }
+
+    @Test
+    fun reducesRightChannelBandSelectionAndAutoPreampParity() {
+        val initial = DacUiState(
+            linkedStereo = false,
+            selectedChannel = PeqChannel.RIGHT,
+            leftBands = DspDefaults.createDefaultBands(3),
+            rightBands = DspDefaults.createDefaultBands(8),
+            selectedBandIdx = 6
+        )
+        val rightReport = HidIncomingMessage.BandProfileReport(
+            bandIdx = 6,
+            band = PeqBand(FilterType.PEAKING.code, 4000, 2.5f, 1.2f),
+            numBands = 8,
+            channel = PeqChannel.RIGHT,
+            linkedStereo = false,
+            abBypass = false,
+            activePresetSlot = 0,
+            preampDb = -2.5f,
+            mixerMode = MixerMode.STEREO.code,
+            mixerBalance = 0,
+            mixerWidthPct = 100,
+            mixerCrossfeedLevel = 3,
+            sampleRateHz = 48000
+        )
+        val afterRight = HidStateReducer.reduce(initial, rightReport)
+        assertEquals(6, afterRight.selectedBandIdx)
+        assertEquals(3, afterRight.mixer.crossfeedLevel)
+
+        val shrunkRight = HidStateReducer.reduce(afterRight, rightReport.copy(numBands = 4, bandIdx = 0))
+        assertEquals(3, shrunkRight.selectedBandIdx)
+
+        val extReport = HidIncomingMessage.ExtendedStateReport(
+            activeSlot = 1,
+            slotName = "Harman",
+            dynamics = DynamicsConfig(autoPreampEnabled = true),
+            harmonics = HarmonicsConfig(),
+            dspPro = DspProConfig(autoPreampEnabled = false)
+        )
+        val afterExt = HidStateReducer.reduce(shrunkRight, extReport)
+        assertTrue(afterExt.dynamics.autoPreampEnabled)
+        assertTrue(afterExt.dspPro.autoPreampEnabled)
     }
 }

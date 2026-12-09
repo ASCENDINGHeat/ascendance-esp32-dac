@@ -1,7 +1,10 @@
 package com.ascendance.dac
 
+import android.content.ContentResolver
 import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
+import android.provider.OpenableColumns
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -114,6 +117,20 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+private fun resolveDisplayName(contentResolver: ContentResolver, uri: Uri, fallback: String): String {
+    try {
+        contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+            val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+            if (idx >= 0 && cursor.moveToFirst()) {
+                val name = cursor.getString(idx)?.trim()
+                if (!name.isNullOrEmpty()) return name
+            }
+        }
+    } catch (_: Throwable) {
+    }
+    return uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() } ?: fallback
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun AscendanceCompanionApp(viewModel: DacViewModel) {
@@ -131,7 +148,7 @@ private fun AscendanceCompanionApp(viewModel: DacViewModel) {
         if (uri != null) {
             val text = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
             if (text != null) {
-                val name = uri.lastPathSegment?.substringAfterLast('/') ?: "profile"
+                val name = resolveDisplayName(context.contentResolver, uri, "profile")
                 viewModel.importProfileText(text, name)
             }
         }
@@ -143,7 +160,7 @@ private fun AscendanceCompanionApp(viewModel: DacViewModel) {
         if (uri != null) {
             val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
             if (bytes != null) {
-                val name = uri.lastPathSegment?.substringAfterLast('/') ?: "impulse.txt"
+                val name = resolveDisplayName(context.contentResolver, uri, "impulse.txt")
                 viewModel.uploadFirFile(bytes, name)
             }
         }

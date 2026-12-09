@@ -36,6 +36,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ascendance.dac.model.DynamicsConfig
+import java.util.Locale
 
 @Composable
 internal fun ToneFirCard(
@@ -51,6 +52,11 @@ internal fun ToneFirCard(
         mutableStateOf(dynamics.firEnabled || dynamics.firTapsL > 0 || dynamics.firTapsR > 0)
     }
     val maxCap = if (sampleRateHz > 48000) 128 else 256
+    val rateLabel = if (sampleRateHz % 1000 == 0) {
+        "${sampleRateHz / 1000}k"
+    } else {
+        String.format(Locale.US, "%.1fk", sampleRateHz / 1000.0f)
+    }
 
     Surface(
         color = colors.surface,
@@ -84,7 +90,7 @@ internal fun ToneFirCard(
                             fontWeight = FontWeight.Medium
                         )
                         Text(
-                            "L:${dynamics.firTapsL} / R:${dynamics.firTapsR} taps (max $maxCap @ ${sampleRateHz / 1000}k)",
+                            "L:${dynamics.firTapsL} / R:${dynamics.firTapsR} taps (max $maxCap @ $rateLabel)",
                             color = colors.onSurfaceVariant,
                             fontSize = 11.sp,
                             fontFamily = FontFamily.Monospace

@@ -158,8 +158,8 @@ data class PeqBand(
     fun clamped(): PeqBand = copy(
         type = FilterType.fromCode(type).code,
         freq = freq.coerceIn(DspDefaults.MIN_FREQ_HZ, DspDefaults.MAX_FREQ_HZ),
-        gain = gain.coerceIn(DspDefaults.MIN_GAIN_DB, DspDefaults.MAX_GAIN_DB),
-        q = q.coerceIn(DspDefaults.MIN_Q, DspDefaults.MAX_Q)
+        gain = (if (gain.isFinite()) gain else 0.0f).coerceIn(DspDefaults.MIN_GAIN_DB, DspDefaults.MAX_GAIN_DB),
+        q = (if (q.isFinite()) q else 0.71f).coerceIn(DspDefaults.MIN_Q, DspDefaults.MAX_Q)
     )
 }
 

@@ -17,6 +17,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -47,12 +49,20 @@ class AscendanceUsbTransport(context: Context) {
     private val usbManager = appContext.getSystemService(Context.USB_SERVICE) as UsbManager
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val sendMutex = Mutex()
-    private val writeChannel = Channel<ByteArray>(capacity = 64)
+    private val writeChannel = Channel<ByteArray>(
+        capacity = 256,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST
+    )
 
+    @Volatile
     private var connection: UsbDeviceConnection? = null
+    @Volatile
     private var claimedInterface: UsbInterface? = null
+    @Volatile
     private var epOut: UsbEndpoint? = null
+    @Volatile
     private var epIn: UsbEndpoint? = null
+    @Volatile
     private var activeDevice: UsbDevice? = null
 
     private var readerJob: Job? = null
@@ -218,7 +228,11 @@ class AscendanceUsbTransport(context: Context) {
             val buffer = ByteArray(PeqPacketCodec.REPORT_SIZE)
             while (isActive && _connectionInfo.value.connected) {
                 val conn = connection ?: break
-                val read = conn.bulkTransfer(inEndpoint, buffer, buffer.size, 250)
+                val read = try {
+                    conn.bulkTransfer(inEndpoint, buffer, buffer.size, 250)
+                } catch (_: Throwable) {
+                    break
+                }
                 if (read > 0) {
                     val copy = buffer.copyOf(read)
                     PeqPacketCodec.parseReport(copy)?.let { msg ->
@@ -234,44 +248,51 @@ class AscendanceUsbTransport(context: Context) {
 
     fun sendPacket(packet: ByteArray) {
         if (!_connectionInfo.value.connected) return
-        if (writeChannel.trySend(packet).isFailure) {
-            scope.launch { writeChannel.send(packet) }
-        }
+        writeChannel.trySend(packet)
     }
 
     private suspend fun sendNow(packet: ByteArray) {
         sendMutex.withLock {
+            if (!_connectionInfo.value.connected) return
             val conn = connection ?: return
             val out = epOut
             val intf = claimedInterface
-            val sent = if (out != null) {
-                conn.bulkTransfer(out, packet, packet.size, 100)
-            } else {
-                -1
-            }
-            if (sent < 0 && intf != null) {
-                // Fallback to USB HID SET_REPORT control transfer (bmRequestType=0x21, bRequest=0x09)
-                val ctrl = conn.controlTransfer(
-                    0x21,
-                    0x09,
-                    0x0200,
-                    intf.id,
-                    packet,
-                    packet.size,
-                    150
-                )
-                if (ctrl < 0) {
-                    log("HID write error (bulk=$sent, ctrl=$ctrl).")
+            try {
+                val sent = if (out != null) {
+                    conn.bulkTransfer(out, packet, packet.size, 100)
+                } else {
+                    -1
                 }
+                if (sent < 0 && intf != null) {
+                    // Fallback to USB HID SET_REPORT control transfer (bmRequestType=0x21, bRequest=0x09)
+                    val ctrl = conn.controlTransfer(
+                        0x21,
+                        0x09,
+                        0x0200,
+                        intf.id,
+                        packet,
+                        packet.size,
+                        150
+                    )
+                    if (ctrl < 0) {
+                        log("HID write error (bulk=$sent, ctrl=$ctrl).")
+                    }
+                }
+            } catch (_: Throwable) {
             }
         }
     }
 
     fun disconnect() {
+        _connectionInfo.value = UsbConnectionInfo()
         readerJob?.cancel()
         writerJob?.cancel()
         readerJob = null
         writerJob = null
+
+        while (writeChannel.tryReceive().isSuccess) {
+            // Drain queued packets from disconnected session
+        }
 
         val conn = connection
         val intf = claimedInterface
@@ -282,17 +303,28 @@ class AscendanceUsbTransport(context: Context) {
         activeDevice = null
 
         if (conn != null) {
-            try {
-                if (intf != null) conn.releaseInterface(intf)
-                conn.close()
-            } catch (_: Throwable) {
+            val closeConn = {
+                try {
+                    if (intf != null) conn.releaseInterface(intf)
+                    conn.close()
+                } catch (_: Throwable) {
+                }
+            }
+            if (sendMutex.tryLock()) {
+                try {
+                    closeConn()
+                } finally {
+                    sendMutex.unlock()
+                }
+            } else {
+                closeConn()
             }
         }
-        _connectionInfo.value = UsbConnectionInfo()
     }
 
     fun release() {
         disconnect()
+        scope.cancel()
         try {
             appContext.unregisterReceiver(usbReceiver)
         } catch (_: Throwable) {

@@ -106,7 +106,8 @@ object PeqPacketCodec {
     }
 
     fun buildSetPreampLive(preampDb: Float): ByteArray {
-        val clamped = preampDb.coerceIn(DspDefaults.MIN_PREAMP_DB, DspDefaults.MAX_PREAMP_DB)
+        val safePreamp = if (preampDb.isFinite()) preampDb else 0.0f
+        val clamped = safePreamp.coerceIn(DspDefaults.MIN_PREAMP_DB, DspDefaults.MAX_PREAMP_DB)
         val bb = newPacket(CMD_SET_PREAMP_LIVE)
         bb.putShort(8, (clamped * 10.0f).roundToInt().toShort())
         return bb.array()
@@ -132,12 +133,30 @@ object PeqPacketCodec {
         return bb.array()
     }
 
+    fun truncateUtf8Bytes(input: String, maxBytes: Int = 16): String {
+        val trimmed = input.trim()
+        if (trimmed.toByteArray(Charsets.UTF_8).size <= maxBytes) return trimmed
+        val sb = StringBuilder()
+        var usedBytes = 0
+        var i = 0
+        while (i < trimmed.length) {
+            val cp = trimmed.codePointAt(i)
+            val charCount = Character.charCount(cp)
+            val cpStr = String(Character.toChars(cp))
+            val cpBytes = cpStr.toByteArray(Charsets.UTF_8).size
+            if (usedBytes + cpBytes > maxBytes) break
+            sb.append(cpStr)
+            usedBytes += cpBytes
+            i += charCount
+        }
+        return sb.toString()
+    }
+
     fun buildRenameSlot(slot: Int, name: String): ByteArray {
         val bb = newPacket(CMD_RENAME_SLOT)
         bb.put(3, slot.coerceIn(0, DspDefaults.USER_SLOT_COUNT - 1).toByte())
-        val encoded = name.trim().toByteArray(Charsets.UTF_8)
-        val len = minOf(encoded.size, 16)
-        for (i in 0 until len) {
+        val encoded = truncateUtf8Bytes(name, 16).toByteArray(Charsets.UTF_8)
+        for (i in encoded.indices) {
             bb.put(12 + i, encoded[i])
         }
         return bb.array()
@@ -190,7 +209,8 @@ object PeqPacketCodec {
             bb.putShort(6, total.toShort())
             bb.putShort(10, offset.toShort())
             for (k in 0 until count) {
-                bb.putFloat(12 + k * 4, taps[offset + k])
+                val sample = taps[offset + k]
+                bb.putFloat(12 + k * 4, if (sample.isFinite()) sample else 0.0f)
             }
             chunks.add(bb.array())
             offset += count
@@ -262,7 +282,7 @@ object PeqPacketCodec {
             return HidIncomingMessage.MixerMatrixReport(mixer)
         }
 
-        if (cmd == CMD_SET_DYNAMICS && raw.size >= 32) {
+        if (cmd == CMD_SET_DYNAMICS && raw.size >= 32 && (bb.get(3).toInt() and 0xFF) == BAND_IDX_EXT_STATE_QUERY) {
             val activeSlot = (bb.get(4).toInt() and 0xFF).coerceIn(0, DspDefaults.USER_SLOT_COUNT - 1)
             val dynFlags = bb.get(5).toInt() and 0xFF
             val autoMuteSec = bb.getShort(6).toInt() and 0xFFFF

@@ -77,9 +77,27 @@ class DacViewModel(application: Application) : AndroidViewModel(application) {
     private var preampThrottleJob: Job? = null
     private var mixerThrottleJob: Job? = null
     private var harmonicsThrottleJob: Job? = null
+    private var dspProThrottleJob: Job? = null
     private var suppressOfflineDraftTracking = false
 
     private val timeFmt = SimpleDateFormat("HH:mm:ss", Locale.US)
+
+    private fun cancelPendingBandAndPreampThrottles() {
+        bandThrottleJobs.values.forEach { it.cancel() }
+        bandThrottleJobs.clear()
+        preampThrottleJob?.cancel()
+        preampThrottleJob = null
+    }
+
+    private fun cancelAllLiveThrottles() {
+        cancelPendingBandAndPreampThrottles()
+        mixerThrottleJob?.cancel()
+        mixerThrottleJob = null
+        harmonicsThrottleJob?.cancel()
+        harmonicsThrottleJob = null
+        dspProThrottleJob?.cancel()
+        dspProThrottleJob = null
+    }
 
     init {
         appendLog("ASCENDANCE Android Companion ready. Plug USB-C DAC or edit offline.")
@@ -131,6 +149,7 @@ class DacViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun disconnectUsb() {
+        cancelAllLiveThrottles()
         transport.disconnect()
         _uiState.update { it.copy(offlineDemoMode = true) }
     }
@@ -149,6 +168,7 @@ class DacViewModel(application: Application) : AndroidViewModel(application) {
 
     fun syncFromHardware() {
         if (!_uiState.value.usbInfo.connected) return
+        cancelAllLiveThrottles()
         viewModelScope.launch {
             suppressOfflineDraftTracking = true
             _uiState.update { it.copy(hasUnsavedChanges = false) }
@@ -176,6 +196,7 @@ class DacViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.update { it.copy(statusBanner = "Connect USB DAC first to preview curves.") }
             return
         }
+        cancelAllLiveThrottles()
         viewModelScope.launch {
             transport.sendPacket(PeqPacketCodec.buildSetDualMono(state.linkedStereo))
             transport.sendPacket(PeqPacketCodec.buildSetPreampLive(state.preampDb))
@@ -197,6 +218,11 @@ class DacViewModel(application: Application) : AndroidViewModel(application) {
             transport.sendPacket(PeqPacketCodec.buildSetMixer(state.mixer))
             transport.sendPacket(PeqPacketCodec.buildSetDynamics(state.dynamics))
             transport.sendPacket(PeqPacketCodec.buildSetHarmonics(state.harmonics))
+            transport.sendPacket(PeqPacketCodec.buildSetDspPro(state.dspPro, state.dynamics.oledView))
+            transport.sendPacket(
+                PeqPacketCodec.buildSetPowerConfig(state.dynamics.autoMuteSec, state.dynamics.oledDimSec)
+            )
+            transport.sendPacket(PeqPacketCodec.buildSetAbBypass(state.abBypass))
             if (commitToNvs) {
                 transport.sendPacket(PeqPacketCodec.buildSaveToPreset())
                 _uiState.update {
@@ -238,6 +264,7 @@ class DacViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun selectEditorChannel(ch: PeqChannel) {
+        cancelPendingBandAndPreampThrottles()
         val prev = _uiState.value
         when (ch) {
             PeqChannel.LINKED -> {
@@ -283,7 +310,8 @@ class DacViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun updatePreamp(gainDb: Float) {
-        val clamped = gainDb.coerceIn(DspDefaults.MIN_PREAMP_DB, DspDefaults.MAX_PREAMP_DB)
+        val safeGain = if (gainDb.isFinite()) gainDb else 0.0f
+        val clamped = safeGain.coerceIn(DspDefaults.MIN_PREAMP_DB, DspDefaults.MAX_PREAMP_DB)
         _uiState.update {
             it.copy(
                 preampDb = clamped,
@@ -384,6 +412,7 @@ class DacViewModel(application: Application) : AndroidViewModel(application) {
         val state = _uiState.value
         val cur = state.activeBands
         if (cur.size <= DspDefaults.MIN_BANDS || idx !in cur.indices) return
+        cancelPendingBandAndPreampThrottles()
         val newList = cur.toMutableList().apply { removeAt(idx) }
         val ch = state.selectedChannel
 
@@ -435,6 +464,7 @@ class DacViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun selectHardwarePreset(slot: Int) {
+        cancelAllLiveThrottles()
         val safeSlot = slot.coerceIn(0, DspDefaults.USER_SLOT_COUNT - 1)
         _uiState.update { it.copy(activePresetSlot = safeSlot, hasUnsavedChanges = false) }
         if (_uiState.value.usbInfo.connected) {
@@ -449,6 +479,7 @@ class DacViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun applyStarterCurve(curveKey: String) {
+        cancelPendingBandAndPreampThrottles()
         val (preamp, bands) = when (curveKey) {
             "bass" -> -2.5f to listOf(
                 PeqBand(FilterType.LOW_SHELF.code, 80, 4.5f, 0.71f),
@@ -493,7 +524,7 @@ class DacViewModel(application: Application) : AndroidViewModel(application) {
     fun renameActiveSlot(newName: String) {
         val state = _uiState.value
         val slot = state.activePresetSlot.coerceIn(0, DspDefaults.USER_SLOT_COUNT - 1)
-        val trimmed = newName.trim().take(16).ifEmpty { "Slot ${slot + 1}" }
+        val trimmed = PeqPacketCodec.truncateUtf8Bytes(newName, 16).ifEmpty { "Slot ${slot + 1}" }
         _uiState.update { cur ->
             val updated = cur.slotNames.toMutableList()
             if (slot in updated.indices) updated[slot] = trimmed
@@ -506,6 +537,7 @@ class DacViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun factoryResetActiveSlot() {
+        cancelPendingBandAndPreampThrottles()
         val state = _uiState.value
         val slot = state.activePresetSlot.coerceIn(0, DspDefaults.USER_SLOT_COUNT - 1)
         val defaultName = "Slot ${slot + 1}"
@@ -573,7 +605,9 @@ class DacViewModel(application: Application) : AndroidViewModel(application) {
                 hasUnsavedChanges = true
             )
         }
-        viewModelScope.launch {
+        dspProThrottleJob?.cancel()
+        dspProThrottleJob = viewModelScope.launch {
+            delay(16)
             if (_uiState.value.usbInfo.connected) {
                 transport.sendPacket(PeqPacketCodec.buildSetDspPro(safe))
             }
@@ -666,14 +700,31 @@ class DacViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun resetActiveChannelFlat() {
+        cancelPendingBandAndPreampThrottles()
         val state = _uiState.value
         val fresh = DspDefaults.createDefaultBands(state.activeBands.size)
         val ch = state.selectedChannel
         _uiState.update {
             when {
-                it.linkedStereo -> it.copy(leftBands = fresh, rightBands = fresh, preampDb = 0.0f, hasUnsavedChanges = true)
-                ch == PeqChannel.RIGHT -> it.copy(rightBands = fresh, preampDb = 0.0f, hasUnsavedChanges = true)
-                else -> it.copy(leftBands = fresh, preampDb = 0.0f, hasUnsavedChanges = true)
+                it.linkedStereo -> it.copy(
+                    leftBands = fresh,
+                    rightBands = fresh,
+                    preampDb = 0.0f,
+                    pendingOfflineDraft = !it.usbInfo.connected || it.pendingOfflineDraft,
+                    hasUnsavedChanges = true
+                )
+                ch == PeqChannel.RIGHT -> it.copy(
+                    rightBands = fresh,
+                    preampDb = 0.0f,
+                    pendingOfflineDraft = !it.usbInfo.connected || it.pendingOfflineDraft,
+                    hasUnsavedChanges = true
+                )
+                else -> it.copy(
+                    leftBands = fresh,
+                    preampDb = 0.0f,
+                    pendingOfflineDraft = !it.usbInfo.connected || it.pendingOfflineDraft,
+                    hasUnsavedChanges = true
+                )
             }
         }
         fresh.forEachIndexed { idx, b -> transport.sendPacket(PeqPacketCodec.buildSetBandLive(idx, ch, b)) }
@@ -706,15 +757,29 @@ class DacViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun applyLocalPreset(preset: LocalPreset, alsoSaveToNvs: Boolean = false) {
+        cancelPendingBandAndPreampThrottles()
+        mixerThrottleJob?.cancel()
+        mixerThrottleJob = null
+        val safeMixer = preset.mixer.sanitized()
+        val safeLeft = preset.leftBands.map { it.clamped() }.ifEmpty { DspDefaults.createDefaultBands(5) }
+        val safeRight = if (preset.linkedStereo) {
+            safeLeft
+        } else {
+            preset.rightBands.map { it.clamped() }.ifEmpty { DspDefaults.createDefaultBands(5) }
+        }
+        val safePreamp = (if (preset.preampDb.isFinite()) preset.preampDb else 0.0f)
+            .coerceIn(DspDefaults.MIN_PREAMP_DB, DspDefaults.MAX_PREAMP_DB)
         _uiState.update {
             it.copy(
                 linkedStereo = preset.linkedStereo,
                 selectedChannel = if (preset.linkedStereo) PeqChannel.LINKED else PeqChannel.LEFT,
-                preampDb = preset.preampDb,
-                leftBands = preset.leftBands,
-                rightBands = if (preset.linkedStereo) preset.leftBands else preset.rightBands,
-                mixer = preset.mixer,
+                preampDb = safePreamp,
+                leftBands = safeLeft,
+                rightBands = safeRight,
+                mixer = safeMixer,
                 selectedBandIdx = 0,
+                pendingOfflineDraft = !it.usbInfo.connected || it.pendingOfflineDraft,
+                hasUnsavedChanges = !alsoSaveToNvs || !it.usbInfo.connected,
                 statusBanner = "Loaded '${preset.name}'."
             )
         }
@@ -748,6 +813,9 @@ class DacViewModel(application: Application) : AndroidViewModel(application) {
                 _uiState.update { it.copy(statusBanner = outcome.message) }
             }
             is ProfileImportOutcome.JsonSnapshot -> {
+                cancelPendingBandAndPreampThrottles()
+                mixerThrottleJob?.cancel()
+                mixerThrottleJob = null
                 val snap = outcome.snapshot
                 _uiState.update {
                     it.copy(
@@ -759,6 +827,7 @@ class DacViewModel(application: Application) : AndroidViewModel(application) {
                         mixer = snap.mixer,
                         selectedBandIdx = 0,
                         pendingOfflineDraft = !it.usbInfo.connected || it.pendingOfflineDraft,
+                        hasUnsavedChanges = true,
                         statusBanner = "Imported JSON snapshot ($fileName)."
                     )
                 }
@@ -770,7 +839,7 @@ class DacViewModel(application: Application) : AndroidViewModel(application) {
                     bands = outcome.bands,
                     preampDb = outcome.preampDb,
                     banner = "Imported ${outcome.bands.size} APO bands ($fileName).",
-                    markUnsaved = false
+                    markUnsaved = true
                 )
                 appendLog("Imported ${outcome.bands.size} Equalizer APO filters (preamp ${outcome.preampDb} dB).")
             }
@@ -806,6 +875,7 @@ class DacViewModel(application: Application) : AndroidViewModel(application) {
         banner: String,
         markUnsaved: Boolean
     ) {
+        cancelPendingBandAndPreampThrottles()
         val ch = _uiState.value.selectedChannel
         _uiState.update {
             val nextLeft = if (ch == PeqChannel.RIGHT && !it.linkedStereo) it.leftBands else bands
