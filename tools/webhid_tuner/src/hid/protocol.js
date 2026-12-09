@@ -19,8 +19,25 @@ export const CMD_SET_DSP_PRO = 0x0f;
 export const CMD_SET_MIXER = 0x13;
 export const CMD_UPLOAD_FIR_CHUNK = 0x14;
 
+export const CMD_DEBUG_PROBE = 0x70;
+export const CMD_DEBUG_TELEMETRY = 0x71;
+export const CMD_DEBUG_TONE = 0x72;
+export const CMD_DEBUG_LOG_CTRL = 0x73;
+export const CMD_DEBUG_BOOTLOADER = 0x74;
+
+export const SUB_DEBUG = 0xfc;
 export const SUB_EXT_STATE = 0xfd;
 export const SUB_MIXER = 0xfe;
+
+export const DEBUG_SUB_PROBE_RESP = 0x01;
+export const DEBUG_SUB_TELEMETRY = 0x02;
+export const DEBUG_SUB_LOG_CHUNK = 0x03;
+
+export const DEBUG_CAP_PROFILER = 0x0001;
+export const DEBUG_CAP_TONE_GEN = 0x0002;
+export const DEBUG_CAP_LOG_STREAM = 0x0004;
+export const DEBUG_CAP_BOOTLOADER = 0x0008;
+export const DEBUG_BOOTLOADER_MAGIC = 0xb00710ad;
 
 export const CH_LINKED = 0;
 export const CH_LEFT = 1;
@@ -320,11 +337,128 @@ export function encodeSetDspPro(cfg = {}, oledViewOverride = 0xff) {
   return new Uint8Array(buffer);
 }
 
+export function encodeDebugProbe() {
+  const { buffer, view } = makeReport();
+  view.setUint8(2, CMD_DEBUG_PROBE);
+  view.setUint8(3, 0x00);
+  return new Uint8Array(buffer);
+}
+
+export function encodeDebugTelemetry(mode = 1, rateHz = 4, resetCounters = false) {
+  const { buffer, view } = makeReport();
+  view.setUint8(2, CMD_DEBUG_TELEMETRY);
+  view.setUint8(3, clamp(Number(mode) || 0, 0, 2));
+  view.setUint8(4, clamp(Number(rateHz) || 4, 1, 10));
+  view.setUint8(5, resetCounters ? 1 : 0);
+  return new Uint8Array(buffer);
+}
+
+export function encodeDebugTone(mode = 0, negDb = 12, freqHz = 1000, sweepSec = 5) {
+  const { buffer, view } = makeReport();
+  view.setUint8(2, CMD_DEBUG_TONE);
+  view.setUint8(3, clamp(Number(mode) || 0, 0, 2));
+  view.setUint8(4, Math.round(clamp(Number(negDb) || 12, 3, 60)));
+  view.setUint16(6, Math.round(clamp(Number(freqHz) || 1000, 20, 20000)), true);
+  view.setInt16(8, Math.round(clamp(Number(sweepSec) || 5, 1, 30) * 10), true);
+  return new Uint8Array(buffer);
+}
+
+export function encodeDebugLogCtrl(enabled = false, minLevel = 0, flushNow = false) {
+  const { buffer, view } = makeReport();
+  view.setUint8(2, CMD_DEBUG_LOG_CTRL);
+  view.setUint8(3, enabled ? 1 : 0);
+  view.setUint8(4, clamp(Number(minLevel) || 0, 0, 4));
+  view.setUint8(5, flushNow ? 1 : 0);
+  return new Uint8Array(buffer);
+}
+
+export function encodeDebugBootloader() {
+  const { buffer, view } = makeReport();
+  view.setUint8(2, CMD_DEBUG_BOOTLOADER);
+  view.setUint8(3, 0x01);
+  view.setUint32(12, DEBUG_BOOTLOADER_MAGIC, true);
+  return new Uint8Array(buffer);
+}
+
+export function formatHexPacket(bytes, limit = 16) {
+  const arr = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const slice = arr.subarray(0, Math.min(arr.length, limit));
+  return Array.from(slice, (b) => b.toString(16).padStart(2, '0')).join(' ');
+}
+
 export function decodeInputReport(dataView) {
   if (!dataView || dataView.byteLength < 26) return null;
   if (dataView.getUint16(0, true) !== WEBHID_MAGIC_16) return null;
 
   const cmd = dataView.getUint8(2);
+  if (dataView.getUint8(3) === SUB_DEBUG) {
+    const subType = dataView.getUint8(4);
+    const protoVer = dataView.getUint8(5);
+    const protoMajor = (protoVer >> 4) & 0x0f;
+    const protoMinor = protoVer & 0x0f;
+    if (subType === DEBUG_SUB_PROBE_RESP && dataView.byteLength >= 32) {
+      const dec = new TextDecoder();
+      const shaBytes = new Uint8Array(dataView.buffer, dataView.byteOffset + 12, 8);
+      const verBytes = new Uint8Array(dataView.buffer, dataView.byteOffset + 20, 8);
+      const trimNul = (u8) => {
+        const idx = u8.indexOf(0);
+        return dec.decode(idx >= 0 ? u8.subarray(0, idx) : u8).trim();
+      };
+      const flags = dataView.getUint8(9);
+      return {
+        kind: 'debugProbe',
+        protoMajor,
+        protoMinor,
+        capMask: dataView.getUint16(6, true),
+        resetReason: dataView.getUint8(8),
+        telemetryActive: (flags & 0x01) !== 0,
+        logActive: (flags & 0x02) !== 0,
+        toneActive: (flags & 0x04) !== 0,
+        crashDetected: (flags & 0x08) !== 0,
+        bootCount: dataView.getUint16(10, true),
+        fwGitSha: trimNul(shaBytes),
+        fwVersion: trimNul(verBytes),
+        uptimeSec: dataView.getUint32(28, true),
+      };
+    }
+    if (subType === DEBUG_SUB_TELEMETRY && dataView.byteLength >= 42) {
+      return {
+        kind: 'debugTelemetry',
+        protoMajor,
+        protoMinor,
+        cpuLoadPct: dataView.getUint16(6, true) / 10.0,
+        avgBlockUs: dataView.getUint16(8, true),
+        peakBlockUs: dataView.getUint16(10, true),
+        budgetUs: dataView.getUint16(12, true),
+        underrunCount: dataView.getUint32(14, true),
+        clipCount: dataView.getUint32(18, true),
+        limiterCount: dataView.getUint32(22, true),
+        freeHeapBytes: dataView.getUint32(26, true),
+        core1StackHwm: dataView.getUint16(30, true),
+        core0StackHwm: dataView.getUint16(32, true),
+        sampleRateHz: dataView.getUint32(34, true),
+        toneMode: dataView.getUint8(38),
+        logDropped: dataView.getUint8(39),
+        toneFreqHz: dataView.getUint16(40, true),
+      };
+    }
+    if (subType === DEBUG_SUB_LOG_CHUNK && dataView.byteLength >= 10) {
+      const seq = dataView.getUint8(6);
+      const len = Math.min(dataView.getUint8(7), Math.max(0, dataView.byteLength - 9));
+      const droppedTotal = dataView.getUint8(8);
+      const textBytes = new Uint8Array(dataView.buffer, dataView.byteOffset + 9, len);
+      return {
+        kind: 'debugLog',
+        protoMajor,
+        protoMinor,
+        seq,
+        droppedTotal,
+        text: new TextDecoder().decode(textBytes),
+      };
+    }
+    return null;
+  }
+
   if (cmd === CMD_SET_MIXER) {
     if (dataView.byteLength < 28) return null;
     const customMatrix = [];

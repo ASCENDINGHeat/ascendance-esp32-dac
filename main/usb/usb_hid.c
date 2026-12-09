@@ -19,6 +19,7 @@
 
 #include "dsp_peq.h"
 #include "ui_oled.h"
+#include "debug_suite.h"
 
 #define TAG "WEBHID_PEQ"
 
@@ -420,6 +421,16 @@ void tud_hid_set_report_cb(uint8_t instance, uint8_t report_id, hid_report_type_
             webhid_peq_notify_state_changed();
             break;
         }
+
+#ifdef CONFIG_ASCENDANCE_DEBUG_SUITE
+        case WEBHID_CMD_DEBUG_PROBE:
+        case WEBHID_CMD_DEBUG_TELEMETRY:
+        case WEBHID_CMD_DEBUG_TONE:
+        case WEBHID_CMD_DEBUG_LOG_CTRL:
+        case WEBHID_CMD_DEBUG_BOOTLOADER:
+            debug_suite_handle_hid_packet(pkt);
+            break;
+#endif
 
         default:
             ESP_LOGW(TAG, "Unknown WebHID Schema A command: 0x%02X", pkt->cmd);

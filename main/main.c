@@ -36,6 +36,7 @@
 
 #include "esp_system.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "nvs_flash.h"
 #include "driver/gpio.h"
 
@@ -46,6 +47,7 @@
 #include "audio_arbiter.h"
 #include "usb_hid.h"
 #include "board_pins.h"
+#include "debug_suite.h"
 
 #define TAG "AUDIO_DAC_DSP"
 
@@ -99,6 +101,28 @@ static void audio_dsp_task(void *pvParameters)
         uint16_t am_sec = peq_dsp_get_auto_mute_sec();
 
         if (source == AUDIO_SOURCE_STANDALONE) {
+#ifdef CONFIG_ASCENDANCE_DEBUG_SUITE
+            // Opt-in Firmware-side 24-bit Test Tone / Log Sweep injected directly before Core 1 DSP
+            if (debug_suite_is_tone_active()) {
+                uint32_t cur_sr = webhid_peq_get_sample_rate();
+                if (cur_sr == 0) cur_sr = 48000U;
+                const uint16_t tone_pairs = 48U;
+                debug_suite_fill_tone_s24(s_usb_raw_buf, tone_pairs, cur_sr);
+                usb_idle_ms = 0;
+                if (auto_muted_by_silence) {
+                    auto_muted_by_silence = false;
+                    peq_dsp_trigger_wake_ramp();
+                    audio_pipeline_set_mute_reason(AUDIO_MUTE_SILENCE, false);
+                }
+                int64_t t0 = esp_timer_get_time();
+                peq_dsp_process_interleaved_s24_to_s32(s_usb_raw_buf, s_dsp_s32_buf, tone_pairs, vol_factor);
+                int64_t dt = esp_timer_get_time() - t0;
+                uint32_t budget_us = (uint32_t)(((uint64_t)tone_pairs * 1000000ULL) / (uint64_t)cur_sr);
+                debug_suite_record_dsp_block((dt > 0) ? (uint32_t)dt : 0U, budget_us);
+                audio_pipeline_write_s32(s_dsp_s32_buf, tone_pairs * 2 * sizeof(int32_t));
+                continue;
+            }
+#endif
             // Standalone / USB DAC Mode: Read 24-bit packed stereo frames (6 bytes/frame)
             uint16_t avail = webhid_peq_audio_available();
             if (avail >= 24) {
@@ -109,7 +133,17 @@ static void audio_dsp_task(void *pvParameters)
                     uint16_t pairs = n_read / 6;
                     if (pairs > 0) {
                         usb_idle_ms = 0;
+#ifdef CONFIG_ASCENDANCE_DEBUG_SUITE
+                        int64_t t0 = esp_timer_get_time();
+#endif
                         peq_dsp_process_interleaved_s24_to_s32(s_usb_raw_buf, s_dsp_s32_buf, pairs, vol_factor);
+#ifdef CONFIG_ASCENDANCE_DEBUG_SUITE
+                        int64_t dt = esp_timer_get_time() - t0;
+                        uint32_t cur_sr = webhid_peq_get_sample_rate();
+                        if (cur_sr == 0) cur_sr = 48000U;
+                        uint32_t budget_us = (uint32_t)(((uint64_t)pairs * 1000000ULL) / (uint64_t)cur_sr);
+                        debug_suite_record_dsp_block((dt > 0) ? (uint32_t)dt : 0U, budget_us);
+#endif
                         if (am_sec > 0 && peq_dsp_is_signal_silent()) {
                             if (!auto_muted_by_silence && !webhid_peq_is_suspended()) {
                                 auto_muted_by_silence = true;
@@ -925,14 +959,20 @@ void app_main(void)
 
     // Initialize EC11 Rotary Encoder (PCNT on GPIO 15/16) and Buttons (GPIO 17/18/10)
     ESP_ERROR_CHECK(controls_init(&s_ctrl_queue));
-    xTaskCreatePinnedToCore(control_dispatcher_task, "ctrl_disp", 6144, NULL, 4, NULL, 0);
+    TaskHandle_t ctrl_task_h = NULL;
+    xTaskCreatePinnedToCore(control_dispatcher_task, "ctrl_disp", 6144, NULL, 4, &ctrl_task_h, 0);
 
     // Initialize WebHID live PEQ tuning interface on Native USB OTG (GPIO 19/20) on Core 0
     ESP_ERROR_CHECK(webhid_peq_init());
 
     // Start Core 1 real-time audio generator & DSP task
     // Stack: 8192 bytes, Priority 10, Core 1
-    xTaskCreatePinnedToCore(audio_dsp_task, "audio_dsp_task", 8192, NULL, 10, NULL, 1);
+    TaskHandle_t audio_task_h = NULL;
+    xTaskCreatePinnedToCore(audio_dsp_task, "audio_dsp_task", 8192, NULL, 10, &audio_task_h, 1);
+
+    // Opt-in HID Debug Suite (compiles to zero-cost no-op in release builds)
+    debug_suite_set_task_handles(audio_task_h, ctrl_task_h);
+    debug_suite_init();
 
     ESP_LOGI(TAG, "ESP32-S3 High-Fidelity Audio DSP/DAC ready.");
 }

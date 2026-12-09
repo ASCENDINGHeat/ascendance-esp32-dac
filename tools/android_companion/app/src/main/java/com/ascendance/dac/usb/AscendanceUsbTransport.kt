@@ -13,6 +13,7 @@ import android.hardware.usb.UsbInterface
 import android.hardware.usb.UsbManager
 import android.os.Build
 import androidx.core.content.ContextCompat
+import com.ascendance.dac.BuildConfig
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -73,6 +74,9 @@ class AscendanceUsbTransport(context: Context) {
 
     private val _incomingMessages = MutableSharedFlow<HidIncomingMessage>(extraBufferCapacity = 64)
     val incomingMessages: SharedFlow<HidIncomingMessage> = _incomingMessages.asSharedFlow()
+
+    private val _rawPacketTrace = MutableSharedFlow<Pair<String, ByteArray>>(extraBufferCapacity = 128)
+    val rawPacketTrace: SharedFlow<Pair<String, ByteArray>> = _rawPacketTrace.asSharedFlow()
 
     private val _logs = MutableSharedFlow<String>(extraBufferCapacity = 64)
     val logs: SharedFlow<String> = _logs.asSharedFlow()
@@ -235,6 +239,9 @@ class AscendanceUsbTransport(context: Context) {
                 }
                 if (read > 0) {
                     val copy = buffer.copyOf(read)
+                    if (BuildConfig.DEBUG_SUITE) {
+                        _rawPacketTrace.tryEmit("RX" to copy)
+                    }
                     PeqPacketCodec.parseReport(copy)?.let { msg ->
                         _incomingMessages.tryEmit(msg)
                     }
@@ -248,6 +255,9 @@ class AscendanceUsbTransport(context: Context) {
 
     fun sendPacket(packet: ByteArray) {
         if (!_connectionInfo.value.connected) return
+        if (BuildConfig.DEBUG_SUITE) {
+            _rawPacketTrace.tryEmit("TX" to packet.copyOf())
+        }
         writeChannel.trySend(packet)
     }
 

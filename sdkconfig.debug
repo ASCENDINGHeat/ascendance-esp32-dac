@@ -1,0 +1,3 @@
+# Project ASCENDANCE — Debug Suite Kconfig Overlay
+# Build with: idf.py -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.debug" build
+CONFIG_ASCENDANCE_DEBUG_SUITE=y

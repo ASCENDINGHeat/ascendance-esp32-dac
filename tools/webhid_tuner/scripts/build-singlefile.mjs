@@ -13,6 +13,8 @@ const pkg = JSON.parse(fs.readFileSync(path.join(rootDir, 'package.json'), 'utf-
 fs.rmSync(distDir, { recursive: true, force: true });
 fs.mkdirSync(distDir, { recursive: true });
 
+const isDebugSuite = process.env.VITE_DEBUG_SUITE === '1';
+
 if (fs.existsSync(publicDir)) {
   for (const name of fs.readdirSync(publicDir)) {
     const srcPath = path.join(publicDir, name);
@@ -21,7 +23,7 @@ if (fs.existsSync(publicDir)) {
       const swRaw = fs.readFileSync(srcPath, 'utf-8');
       const swStamped = swRaw.replace(
         /const\s+CACHE_NAME\s*=\s*['"][^'"]+['"]/,
-        `const CACHE_NAME = 'ascendance-webhid-tuner-v${pkg.version}'`
+        `const CACHE_NAME = 'ascendance-webhid-tuner-v${pkg.version}${isDebugSuite ? '-debug' : ''}'`
       );
       fs.writeFileSync(dstPath, swStamped, 'utf-8');
     } else {
@@ -40,6 +42,7 @@ const result = await esbuild.build({
   jsx: 'automatic',
   define: {
     'process.env.NODE_ENV': '"production"',
+    __ASCENDANCE_DEBUG_SUITE__: isDebugSuite ? 'true' : 'false',
   },
   outdir: distDir,
 });
@@ -64,5 +67,5 @@ const bundledHtml = withoutDevScript
 
 fs.writeFileSync(path.join(distDir, 'index.html'), bundledHtml, 'utf-8');
 console.log(
-  `Built single-file WebHID tuner -> dist/index.html (${(Buffer.byteLength(bundledHtml) / 1024).toFixed(1)} KB)`
+  `Built single-file WebHID ${isDebugSuite ? 'DEBUG ' : ''}tuner -> dist/index.html (${(Buffer.byteLength(bundledHtml) / 1024).toFixed(1)} KB)`
 );

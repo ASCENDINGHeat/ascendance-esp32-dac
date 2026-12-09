@@ -44,8 +44,14 @@ typedef enum {
     WEBHID_CMD_SET_DSP_PRO        = 0x0F,  // Configure v0.5.0 DSP Pro flags (Dither, Subsonic, Log Taper, Dyn Bass, View)
     WEBHID_CMD_SET_MIXER          = 0x13,  // Configure 2x2 Channel Matrix & Chu Moy Crossfeed
     WEBHID_CMD_UPLOAD_FIR_CHUNK   = 0x14,  // Stream float32 FIR impulse response chunks (up to 12 floats/report)
+    WEBHID_CMD_DEBUG_PROBE        = 0x70,  // Opt-in Debug Suite capability & reset-reason probe
+    WEBHID_CMD_DEBUG_TELEMETRY    = 0x71,  // Opt-in Core 1 DSP profiler & health telemetry control
+    WEBHID_CMD_DEBUG_TONE         = 0x72,  // Opt-in Firmware-side 24-bit test tone / log sweep generator
+    WEBHID_CMD_DEBUG_LOG_CTRL     = 0x73,  // Opt-in Live ESP_LOG ring-buffer HID stream control
+    WEBHID_CMD_DEBUG_BOOTLOADER   = 0x74,  // Guarded 1-click reboot to USB-Serial/JTAG download mode
 } webhid_cmd_t;
 
+#define WEBHID_REPORT_SUB_DEBUG     0xFC   // band_idx tag for opt-in Debug Suite responses (0x01 probe, 0x02 telem, 0x03 log)
 #define WEBHID_REPORT_SUB_EXT_STATE 0xFD   // band_idx tag for Dynamics / Slot Name / Power telemetry report
 #define WEBHID_REPORT_SUB_MATRIX    0xFE   // band_idx tag for 2x2 Mixer & Crossfeed report
 

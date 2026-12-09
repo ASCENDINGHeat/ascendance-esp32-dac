@@ -77,7 +77,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ascendance.dac.model.DspDefaults
 import com.ascendance.dac.ui.DacViewModel
+import androidx.compose.material.icons.outlined.BugReport
+import com.ascendance.dac.BuildConfig
 import com.ascendance.dac.ui.components.PeqCanvasCard
+import com.ascendance.dac.ui.screens.DebugTab
 import com.ascendance.dac.ui.screens.DeviceTab
 import com.ascendance.dac.ui.screens.EqTab
 import com.ascendance.dac.ui.screens.PresetsTab
@@ -90,7 +93,8 @@ private enum class CompanionTab(val label: String, val icon: ImageVector) {
     EQ("EQ", Icons.Outlined.Equalizer),
     TONE("Tone", Icons.Outlined.Tune),
     PRESETS("Presets", Icons.Outlined.FolderOpen),
-    DEVICE("Device", Icons.Outlined.Usb)
+    DEVICE("Device", Icons.Outlined.Usb),
+    DEBUG("Debug", Icons.Outlined.BugReport)
 }
 
 class MainActivity : ComponentActivity() {
@@ -194,7 +198,11 @@ private fun AscendanceCompanionApp(viewModel: DacViewModel) {
         }
     }
 
-    val currentTab = CompanionTab.entries[selectedTabIdx]
+    val visibleTabs = remember {
+        if (BuildConfig.DEBUG_SUITE) CompanionTab.entries else CompanionTab.entries.filter { it != CompanionTab.DEBUG }
+    }
+    val debugState by viewModel.debugState.collectAsState()
+    val currentTab = visibleTabs[selectedTabIdx.coerceIn(0, visibleTabs.lastIndex)]
     val activeSlotLabel = DspDefaults.formatSlotLabel(
         state.activePresetSlot,
         state.slotNames.getOrNull(state.activePresetSlot)
@@ -371,7 +379,7 @@ private fun AscendanceCompanionApp(viewModel: DacViewModel) {
         },
         bottomBar = {
             NavigationBar(containerColor = colors.surface) {
-                CompanionTab.entries.forEachIndexed { idx, tab ->
+                visibleTabs.forEachIndexed { idx, tab ->
                     NavigationBarItem(
                         selected = selectedTabIdx == idx,
                         onClick = { selectedTabIdx = idx },
@@ -466,6 +474,18 @@ private fun AscendanceCompanionApp(viewModel: DacViewModel) {
                         },
                         onSetPowerConfig = viewModel::updatePowerConfig,
                         onSelectThemeMode = viewModel::setThemeMode
+                    )
+                    CompanionTab.DEBUG -> DebugTab(
+                        connected = state.usbInfo.connected,
+                        debugState = debugState,
+                        onReProbe = viewModel::debugProbe,
+                        onTelemetryCtrl = viewModel::debugSetTelemetry,
+                        onToneCtrl = viewModel::debugSetTone,
+                        onLogCtrl = viewModel::debugSetLogStream,
+                        onRebootBootloader = viewModel::debugRebootBootloader,
+                        onClearLogs = viewModel::clearDebugLogs,
+                        onClearTrace = viewModel::clearHidTrace,
+                        onBuildBugReportJson = viewModel::buildDebugReportJson
                     )
                 }
             }

@@ -6,6 +6,10 @@ import { BandGrid } from './components/BandGrid.jsx';
 import { MatrixCard } from './components/MatrixCard.jsx';
 import { DynamicsCard } from './components/DynamicsCard.jsx';
 import { LogPanel } from './components/LogPanel.jsx';
+import { DebugSuitePanel } from './components/DebugSuitePanel.jsx';
+
+const IS_DEBUG_SUITE =
+  typeof __ASCENDANCE_DEBUG_SUITE__ !== 'undefined' && Boolean(__ASCENDANCE_DEBUG_SUITE__);
 
 export default function App() {
   const [showPhase, setShowPhase] = useState(false);
@@ -21,6 +25,7 @@ export default function App() {
 
   const { state, actions } = useAscendanceDevice({
     onClearSelection: handleClearSelection,
+    enableDebugSuite: IS_DEBUG_SUITE,
   });
 
   return (
@@ -38,9 +43,18 @@ export default function App() {
         sampleRateHz={state.sampleRateHz}
         abBypass={state.abBypass}
         connected={state.connected}
+        debugSuite={IS_DEBUG_SUITE}
         onToggleAb={actions.handleToggleAb}
         onConnectToggle={actions.handleConnectToggle}
       />
+
+      {IS_DEBUG_SUITE && (
+        <DebugSuitePanel
+          connected={state.connected}
+          debugState={state.debugState}
+          actions={actions}
+        />
+      )}
 
       <VisualizerCard
         bands={state.activeBands}

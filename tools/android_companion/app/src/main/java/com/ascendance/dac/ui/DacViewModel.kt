@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.ascendance.dac.BuildConfig
 import com.ascendance.dac.data.LocalPresetRepository
 import com.ascendance.dac.model.DspDefaults
 import com.ascendance.dac.model.DspProConfig
@@ -73,6 +74,11 @@ class DacViewModel(application: Application) : AndroidViewModel(application) {
     )
     val uiState: StateFlow<DacUiState> = _uiState.asStateFlow()
 
+    private val _debugState = MutableStateFlow(DebugSuiteState())
+    val debugState: StateFlow<DebugSuiteState> = _debugState.asStateFlow()
+    private val fallbackTonePlayer = AndroidFallbackTonePlayer(viewModelScope)
+    private var debugProbeTimeoutJob: Job? = null
+
     private val bandThrottleJobs = HashMap<Pair<PeqChannel, Int>, Job>()
     private var preampThrottleJob: Job? = null
     private var mixerThrottleJob: Job? = null
@@ -118,6 +124,12 @@ class DacViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 if (!wasConnected && info.connected) {
                     syncFromHardware()
+                    if (BuildConfig.DEBUG_SUITE) {
+                        debugProbe()
+                    }
+                } else if (wasConnected && !info.connected) {
+                    debugProbeTimeoutJob?.cancel()
+                    _debugState.update { it.copy(fwDebugSupported = false, probe = null, telemetry = null) }
                 }
             }
         }
@@ -125,6 +137,24 @@ class DacViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             transport.incomingMessages.collect { msg ->
                 handleIncomingMessage(msg)
+            }
+        }
+
+        if (BuildConfig.DEBUG_SUITE) {
+            viewModelScope.launch {
+                transport.rawPacketTrace.collect { (dir, bytes) ->
+                    if (bytes.size >= 3) {
+                        val entry = DebugHidTraceEntry(
+                            time = timeFmt.format(Date()),
+                            dir = dir,
+                            cmd = bytes[2].toInt() and 0xFF,
+                            hex = PeqPacketCodec.formatHexPreview(bytes, 16)
+                        )
+                        _debugState.update { st ->
+                            st.copy(hidTrace = (st.hidTrace + entry).takeLast(120))
+                        }
+                    }
+                }
             }
         }
 
@@ -246,7 +276,34 @@ class DacViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun handleIncomingMessage(msg: HidIncomingMessage) {
-        _uiState.update { state -> HidStateReducer.reduce(state, msg) }
+        when (msg) {
+            is HidIncomingMessage.DebugProbeReport -> {
+                debugProbeTimeoutJob?.cancel()
+                _debugState.update { it.copy(fwDebugSupported = true, probe = msg) }
+                return
+            }
+            is HidIncomingMessage.DebugTelemetryReport -> {
+                _debugState.update { st ->
+                    st.copy(
+                        fwDebugSupported = true,
+                        telemetry = msg,
+                        toneMode = if (msg.toneMode > 0) msg.toneMode else if (st.toneSource == "firmware") 0 else st.toneMode
+                    )
+                }
+                return
+            }
+            is HidIncomingMessage.DebugLogChunkReport -> {
+                _debugState.update { st ->
+                    val combined = st.fwLogs + msg.text
+                    st.copy(
+                        fwDebugSupported = true,
+                        fwLogs = if (combined.length > 12000) combined.takeLast(10000) else combined
+                    )
+                }
+                return
+            }
+            else -> _uiState.update { state -> HidStateReducer.reduce(state, msg) }
+        }
     }
 
     fun selectBand(idx: Int) {
@@ -903,6 +960,95 @@ class DacViewModel(application: Application) : AndroidViewModel(application) {
 
     fun exportCurrentJsonSnapshot(): String = PresetImportExportUseCase.exportJsonSnapshot(_uiState.value)
 
+    fun debugProbe() {
+        if (!BuildConfig.DEBUG_SUITE || !_uiState.value.usbInfo.connected) return
+        debugProbeTimeoutJob?.cancel()
+        debugProbeTimeoutJob = viewModelScope.launch {
+            delay(350)
+            if (_debugState.value.probe == null) {
+                _debugState.update { it.copy(fwDebugSupported = false) }
+            }
+        }
+        transport.sendPacket(PeqPacketCodec.buildDebugProbe())
+    }
+
+    fun debugSetTelemetry(enabled: Boolean, rateHz: Int = 4, resetCounters: Boolean = false) {
+        if (!_uiState.value.usbInfo.connected) return
+        transport.sendPacket(
+            PeqPacketCodec.buildDebugTelemetry(
+                mode = if (enabled) 1 else 0,
+                rateHz = rateHz,
+                resetCounters = resetCounters
+            )
+        )
+    }
+
+    fun debugSetLogStream(enabled: Boolean, flushNow: Boolean = false) {
+        if (!_uiState.value.usbInfo.connected) return
+        transport.sendPacket(PeqPacketCodec.buildDebugLogCtrl(enabled, 0, flushNow))
+    }
+
+    fun debugSetTone(mode: Int, negDb: Int, freqHz: Int, sweepSec: Int) {
+        val safeMode = mode.coerceIn(0, 2)
+        val safeNegDb = negDb.coerceIn(3, 60)
+        val safeFreq = freqHz.coerceIn(20, 20000)
+        val safeSweep = sweepSec.coerceIn(1, 30)
+        val probe = _debugState.value.probe
+        val useFw = _uiState.value.usbInfo.connected &&
+            _debugState.value.fwDebugSupported &&
+            ((probe?.capMask ?: 0) and PeqPacketCodec.DEBUG_CAP_TONE_GEN) != 0
+
+        fallbackTonePlayer.stop()
+        if (useFw) {
+            transport.sendPacket(PeqPacketCodec.buildDebugTone(safeMode, safeNegDb, safeFreq, safeSweep))
+            _debugState.update { it.copy(toneMode = safeMode, toneSource = "firmware") }
+        } else {
+            if (safeMode > 0) {
+                fallbackTonePlayer.start(safeMode, safeNegDb, safeFreq, safeSweep)
+            }
+            _debugState.update { it.copy(toneMode = safeMode, toneSource = "client") }
+        }
+    }
+
+    fun debugRebootBootloader() {
+        fallbackTonePlayer.stop()
+        if (!_uiState.value.usbInfo.connected) return
+        transport.sendPacket(PeqPacketCodec.buildDebugBootloader())
+        appendLog("Sent Reboot-to-Download-Mode (0x74) command.")
+    }
+
+    fun clearDebugLogs() {
+        _debugState.update { it.copy(fwLogs = "") }
+    }
+
+    fun clearHidTrace() {
+        _debugState.update { it.copy(hidTrace = emptyList()) }
+    }
+
+    fun buildDebugReportJson(): String {
+        val st = _uiState.value
+        val dbg = _debugState.value
+        val p = dbg.probe
+        val t = dbg.telemetry
+        return buildString {
+            append("{\n")
+            append("  \"client\": \"ASCENDANCE Android Debug Suite\",\n")
+            append("  \"connected\": ${st.usbInfo.connected},\n")
+            append("  \"sampleRateHz\": ${st.sampleRateHz},\n")
+            append("  \"activeSlot\": ${st.activePresetSlot},\n")
+            append("  \"fwDebugSupported\": ${dbg.fwDebugSupported},\n")
+            if (p != null) {
+                append("  \"probe\": {\"proto\": \"${p.protoMajor}.${p.protoMinor}\", \"sha\": \"${p.fwGitSha}\", \"ver\": \"${p.fwVersion}\", \"bootCount\": ${p.bootCount}, \"resetReason\": ${p.resetReason}, \"crash\": ${p.crashDetected}, \"uptimeSec\": ${p.uptimeSec}},\n")
+            }
+            if (t != null) {
+                append("  \"telemetry\": {\"cpuPct\": ${t.cpuLoadPct}, \"avgUs\": ${t.avgBlockUs}, \"peakUs\": ${t.peakBlockUs}, \"budgetUs\": ${t.budgetUs}, \"underruns\": ${t.underrunCount}, \"clips\": ${t.clipCount}, \"limiter\": ${t.limiterCount}, \"freeHeap\": ${t.freeHeapBytes}, \"hwmC1\": ${t.core1StackHwm}, \"hwmC0\": ${t.core0StackHwm}},\n")
+            }
+            val safeLogs = dbg.fwLogs.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n")
+            append("  \"fwLogs\": \"$safeLogs\"\n")
+            append("}\n")
+        }
+    }
+
     private fun appendLog(line: String) {
         val stamped = "[${timeFmt.format(Date())}] $line"
         _uiState.update { state ->
@@ -912,6 +1058,7 @@ class DacViewModel(application: Application) : AndroidViewModel(application) {
 
     override fun onCleared() {
         super.onCleared()
+        fallbackTonePlayer.stop()
         transport.release()
     }
 }

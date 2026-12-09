@@ -649,4 +649,111 @@ class PeqPacketCodecTest {
         assertTrue(afterExt.dynamics.autoPreampEnabled)
         assertTrue(afterExt.dspPro.autoPreampEnabled)
     }
+
+    @Test
+    fun encodesAndDecodesDebugSuitePacketsWithForwardCompat() {
+        val probePkt = PeqPacketCodec.buildDebugProbe()
+        assertEquals(64, probePkt.size)
+        assertEquals(PeqPacketCodec.CMD_DEBUG_PROBE, probePkt[2].toInt() and 0xFF)
+
+        val telemPkt = PeqPacketCodec.buildDebugTelemetry(mode = 1, rateHz = 25, resetCounters = true)
+        assertEquals(PeqPacketCodec.CMD_DEBUG_TELEMETRY, telemPkt[2].toInt() and 0xFF)
+        assertEquals(10, telemPkt[4].toInt() and 0xFF)
+        assertEquals(1, telemPkt[5].toInt() and 0xFF)
+
+        val tonePkt = PeqPacketCodec.buildDebugTone(mode = 2, negDb = 1, freqHz = 60, sweepSec = 8)
+        val toneBb = ByteBuffer.wrap(tonePkt).order(ByteOrder.LITTLE_ENDIAN)
+        assertEquals(PeqPacketCodec.CMD_DEBUG_TONE, toneBb.get(2).toInt() and 0xFF)
+        assertEquals(3, toneBb.get(4).toInt() and 0xFF) // ear-safety floor -3 dBFS
+        assertEquals(60, toneBb.getShort(6).toInt() and 0xFFFF)
+        assertEquals(80, toneBb.getShort(8).toInt())
+
+        val bootPkt = PeqPacketCodec.buildDebugBootloader()
+        val bootBb = ByteBuffer.wrap(bootPkt).order(ByteOrder.LITTLE_ENDIAN)
+        assertEquals(PeqPacketCodec.CMD_DEBUG_BOOTLOADER, bootBb.get(2).toInt() and 0xFF)
+        assertEquals(1, bootBb.get(3).toInt() and 0xFF)
+        assertEquals(PeqPacketCodec.DEBUG_BOOTLOADER_MAGIC, bootBb.getInt(12))
+
+        // 0xFC Probe Response
+        val probeRaw = ByteArray(64)
+        val pBb = ByteBuffer.wrap(probeRaw).order(ByteOrder.LITTLE_ENDIAN)
+        pBb.putShort(0, PeqPacketCodec.MAGIC_16.toShort())
+        pBb.put(2, PeqPacketCodec.CMD_DEBUG_PROBE.toByte())
+        pBb.put(3, PeqPacketCodec.BAND_IDX_DEBUG_SUB.toByte())
+        pBb.put(4, PeqPacketCodec.DEBUG_SUB_PROBE_RESP.toByte())
+        pBb.put(5, 0x10.toByte())
+        pBb.putShort(6, 0x000F.toShort())
+        pBb.put(8, 4.toByte())
+        pBb.put(9, 0x09.toByte())
+        pBb.putShort(10, 7.toShort())
+        "deadbeef".toByteArray(Charsets.UTF_8).copyInto(probeRaw, 12)
+        "0.5.3-d".toByteArray(Charsets.UTF_8).copyInto(probeRaw, 20)
+        pBb.putInt(28, 1234)
+
+        val probeMsg = PeqPacketCodec.parseReport(probeRaw) as HidIncomingMessage.DebugProbeReport
+        assertEquals(1, probeMsg.protoMajor)
+        assertEquals(0x000F, probeMsg.capMask)
+        assertTrue(probeMsg.crashDetected)
+        assertEquals(7, probeMsg.bootCount)
+        assertEquals("deadbeef", probeMsg.fwGitSha)
+        assertEquals("0.5.3-d", probeMsg.fwVersion)
+        assertEquals(1234L, probeMsg.uptimeSec)
+
+        // 0xFC Telemetry Response
+        val telemRaw = ByteArray(64)
+        val mBb = ByteBuffer.wrap(telemRaw).order(ByteOrder.LITTLE_ENDIAN)
+        mBb.putShort(0, PeqPacketCodec.MAGIC_16.toShort())
+        mBb.put(2, PeqPacketCodec.CMD_DEBUG_TELEMETRY.toByte())
+        mBb.put(3, PeqPacketCodec.BAND_IDX_DEBUG_SUB.toByte())
+        mBb.put(4, PeqPacketCodec.DEBUG_SUB_TELEMETRY.toByte())
+        mBb.put(5, 0x10.toByte())
+        mBb.putShort(6, 425.toShort())
+        mBb.putShort(8, 425.toShort())
+        mBb.putShort(10, 780.toShort())
+        mBb.putShort(12, 1000.toShort())
+        mBb.putInt(14, 3)
+        mBb.putInt(18, 2)
+        mBb.putInt(22, 9)
+        mBb.putInt(26, 131072)
+        mBb.putShort(30, 3200.toShort())
+        mBb.putShort(32, 2400.toShort())
+        mBb.putInt(34, 48000)
+        mBb.put(38, 1.toByte())
+        mBb.put(39, 0.toByte())
+        mBb.putShort(40, 60.toShort())
+
+        val telemMsg = PeqPacketCodec.parseReport(telemRaw) as HidIncomingMessage.DebugTelemetryReport
+        assertEquals(42.5f, telemMsg.cpuLoadPct, 0.05f)
+        assertEquals(780, telemMsg.peakBlockUs)
+        assertEquals(3L, telemMsg.underrunCount)
+        assertEquals(131072L, telemMsg.freeHeapBytes)
+        assertEquals(60, telemMsg.toneFreqHz)
+
+        // 0xFC Log Chunk
+        val logRaw = ByteArray(64)
+        val gBb = ByteBuffer.wrap(logRaw).order(ByteOrder.LITTLE_ENDIAN)
+        gBb.putShort(0, PeqPacketCodec.MAGIC_16.toShort())
+        gBb.put(2, PeqPacketCodec.CMD_DEBUG_LOG_CTRL.toByte())
+        gBb.put(3, PeqPacketCodec.BAND_IDX_DEBUG_SUB.toByte())
+        gBb.put(4, PeqPacketCodec.DEBUG_SUB_LOG_CHUNK.toByte())
+        gBb.put(5, 0x10.toByte())
+        gBb.put(6, 11.toByte())
+        val msgBytes = "I (12) DSP: ok\n".toByteArray(Charsets.UTF_8)
+        gBb.put(7, msgBytes.size.toByte())
+        gBb.put(8, 0.toByte())
+        msgBytes.copyInto(logRaw, 9)
+
+        val logMsg = PeqPacketCodec.parseReport(logRaw) as HidIncomingMessage.DebugLogChunkReport
+        assertEquals(11, logMsg.seq)
+        assertEquals("I (12) DSP: ok\n", logMsg.text)
+
+        // Forward-compat: unknown future 0xFC subtype safely returns null
+        val futureRaw = ByteArray(64)
+        val fBb = ByteBuffer.wrap(futureRaw).order(ByteOrder.LITTLE_ENDIAN)
+        fBb.putShort(0, PeqPacketCodec.MAGIC_16.toShort())
+        fBb.put(2, 0x7F.toByte())
+        fBb.put(3, PeqPacketCodec.BAND_IDX_DEBUG_SUB.toByte())
+        fBb.put(4, 0x99.toByte())
+        assertNull(PeqPacketCodec.parseReport(futureRaw))
+    }
 }

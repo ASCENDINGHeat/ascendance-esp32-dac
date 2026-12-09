@@ -74,6 +74,15 @@ menu "ESP32-S3 Audio DSP/DAC Configuration"
                 Plays a 4-note verification arpeggio through the PCM5102A DAC at boot.
                 Disabled by default in production builds for faster USB enumeration
                 and to protect sensitive IEMs; enable for hardware bench testing.
+
+        config ASCENDANCE_DEBUG_SUITE
+            bool "Enable opt-in HID Debug Suite (Profiler, Log Stream, Tone Gen, Soft Bootloader)"
+            default n
+            help
+                Compiles opt-in diagnostic HID opcodes (0x70..0x74) and versioned 0xFC
+                telemetry/log reports for UART-less debugging over Native USB HID.
+                Disabled by default in production builds so release firmware has zero
+                diagnostic overhead. Backwards and forwards compatible with release clients.
     endmenu
 
 endmenu

@@ -4,6 +4,7 @@ export function HeaderBar({
   sampleRateHz,
   abBypass,
   connected,
+  debugSuite = false,
   onToggleAb,
   onConnectToggle,
 }) {
@@ -16,6 +17,18 @@ export function HeaderBar({
           <span className="rate-badge" id="rateBadge">
             {(sampleRateHz / 1000).toFixed(1)} kHz / 24b
           </span>
+          {debugSuite && (
+            <span
+              className="device-badge"
+              style={{
+                background: 'rgba(210, 153, 34, 0.2)',
+                color: '#d29922',
+                border: '1px solid rgba(210, 153, 34, 0.5)',
+              }}
+            >
+              DEBUG SUITE
+            </span>
+          )}
         </h1>
         <p style={{ fontSize: '0.8rem', color: 'var(--text-secondary)', marginTop: '4px' }}>
           Driverless USB Dual-Mono Parametric EQ, Crossfeed &amp; Channel Matrix Tuner

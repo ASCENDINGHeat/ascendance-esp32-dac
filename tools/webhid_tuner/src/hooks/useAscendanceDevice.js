@@ -11,6 +11,7 @@ import {
   CH_LEFT,
   CH_LINKED,
   CH_RIGHT,
+  DEBUG_CAP_TONE_GEN,
   DEFAULT_DSP_PRO,
   DEFAULT_DYNAMICS,
   DEFAULT_HARMONICS,
@@ -20,6 +21,11 @@ import {
   decodeInputReport,
   defaultSlotNames,
   encodeAbBypass,
+  encodeDebugBootloader,
+  encodeDebugLogCtrl,
+  encodeDebugProbe,
+  encodeDebugTelemetry,
+  encodeDebugTone,
   encodeDualMonoMode,
   encodeDynamicsConfig,
   encodeFactoryResetSlot,
@@ -35,6 +41,7 @@ import {
   encodeSetBandLive,
   encodeSetDspPro,
   encodeSetHarmonics,
+  formatHexPacket,
   sanitizeMixerConfig,
   truncateUtf8,
 } from '../hid/protocol.js';
@@ -59,10 +66,24 @@ function applyProfileBandUpdate(prev, decoded) {
   return next;
 }
 
-export function useAscendanceDevice({ onClearSelection } = {}) {
+const INITIAL_DEBUG_STATE = {
+  fwDebugSupported: false,
+  probe: null,
+  telemetry: null,
+  fwLogs: '',
+  hidTrace: [],
+  toneMode: 0,
+  toneSource: 'client',
+};
+
+export function useAscendanceDevice({ onClearSelection, enableDebugSuite = false } = {}) {
   const [linkedStereo, setLinkedStereo] = useState(true);
   const [selectedChannel, setSelectedChannel] = useState(CH_LINKED);
   const [leftBands, setLeftBands] = useState(() => createDefaultBands(5));
+  const [debugState, setDebugState] = useState(INITIAL_DEBUG_STATE);
+  const debugProbeTimerRef = useRef(null);
+  const webAudioRef = useRef({ ctx: null, osc: null, gain: null, sweepTimer: null });
+  const fwDebugRef = useRef({ supported: false, caps: 0 });
   const [rightBands, setRightBands] = useState(() => createDefaultBands(5));
   const [preampDb, setPreampDb] = useState(0.0);
   const [abBypass, setAbBypass] = useState(false);
@@ -109,6 +130,28 @@ export function useAscendanceDevice({ onClearSelection } = {}) {
     };
   }, [appendLog]);
 
+  const recordHidTrace = useCallback(
+    (dir, bytes) => {
+      if (!enableDebugSuite || !bytes) return;
+      const u8 =
+        bytes instanceof Uint8Array
+          ? bytes
+          : new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+      if (u8.length < 3) return;
+      const entry = {
+        time: new Date().toLocaleTimeString(),
+        dir,
+        cmd: u8[2],
+        hex: formatHexPacket(u8, 16),
+      };
+      setDebugState((prev) => ({
+        ...prev,
+        hidTrace: [...prev.hidTrace.slice(-119), entry],
+      }));
+    },
+    [enableDebugSuite]
+  );
+
   const sendReport = useCallback(
     (bytes) => {
       const dev = hidDeviceRef.current;
@@ -118,6 +161,7 @@ export function useAscendanceDevice({ onClearSelection } = {}) {
         if (!activeDev || !activeDev.opened) return false;
         try {
           await activeDev.sendReport(0x00, bytes);
+          recordHidTrace('TX', bytes);
           return true;
         } catch (e) {
           appendLog(`HID send error: ${e.message}`);
@@ -127,7 +171,7 @@ export function useAscendanceDevice({ onClearSelection } = {}) {
       sendQueueRef.current = next.catch(() => false);
       return next;
     },
-    [appendLog]
+    [appendLog, recordHidTrace]
   );
 
   const fetchAllSlotState = useCallback(async () => {
@@ -137,71 +181,123 @@ export function useAscendanceDevice({ onClearSelection } = {}) {
     await sendReport(encodeGetBand(SUB_EXT_STATE, CH_LINKED));
   }, [sendReport]);
 
-  const handleInputReport = useCallback((evt) => {
-    const decoded = decodeInputReport(evt.data);
-    if (!decoded) return;
+  const handleInputReport = useCallback(
+    (evt) => {
+      recordHidTrace('RX', evt.data);
+      const decoded = decodeInputReport(evt.data);
+      if (!decoded) return;
 
-    if (decoded.kind === 'mixer') {
-      setMixer(decoded.mixer);
-      return;
-    }
-
-    if (decoded.kind === 'extState') {
-      if (decoded.slotIdx < 8) {
-        setActiveSlotIdx(decoded.slotIdx);
-        if (decoded.slotName) {
-          setSlotNames((prev) => {
-            const next = [...prev];
-            next[decoded.slotIdx] = decoded.slotName;
-            return next;
-          });
+      if (decoded.kind === 'debugProbe') {
+        if (debugProbeTimerRef.current) {
+          clearTimeout(debugProbeTimerRef.current);
+          debugProbeTimerRef.current = null;
         }
-      }
-      const unifiedAutoPreamp = Boolean(
-        decoded.dynamics?.autoPreampEnabled ?? decoded.dspPro?.autoPreampEnabled
-      );
-      setDynamics({ ...decoded.dynamics, autoPreampEnabled: unifiedAutoPreamp });
-      if (decoded.harmonics) setHarmonics(decoded.harmonics);
-      if (decoded.dspPro) setDspPro({ ...decoded.dspPro, autoPreampEnabled: unifiedAutoPreamp });
-      return;
-    }
-
-    if (decoded.kind === 'profile') {
-      setLinkedStereo(decoded.linkedStereo);
-      setAbBypass(decoded.abBypass);
-      if (
-        decoded.sampleRateHz === 44100 ||
-        decoded.sampleRateHz === 48000 ||
-        decoded.sampleRateHz === 96000
-      ) {
-        setSampleRateHz(decoded.sampleRateHz);
-      }
-      setPreampDb(decoded.preampDb);
-      if (decoded.activeSlot < 8) setActiveSlotIdx(decoded.activeSlot);
-      setMixer((prev) =>
-        sanitizeMixerConfig({
+        fwDebugRef.current = { supported: true, caps: decoded.capMask };
+        setDebugState((prev) => ({
           ...prev,
-          ...decoded.mixerPartial,
-        })
-      );
+          fwDebugSupported: true,
+          probe: decoded,
+        }));
+        return;
+      }
 
-      const isRightTarget = decoded.channel === CH_RIGHT && !decoded.linkedStereo;
-      if (isRightTarget) {
-        setRightBands((prev) => applyProfileBandUpdate(prev, decoded));
-      } else {
-        setLeftBands((prev) => applyProfileBandUpdate(prev, decoded));
-        if (decoded.linkedStereo) {
+      if (decoded.kind === 'debugTelemetry') {
+        setDebugState((prev) => ({
+          ...prev,
+          fwDebugSupported: true,
+          telemetry: decoded,
+          toneMode: decoded.toneMode > 0 ? decoded.toneMode : prev.toneSource === 'firmware' ? 0 : prev.toneMode,
+        }));
+        return;
+      }
+
+      if (decoded.kind === 'debugLog') {
+        setDebugState((prev) => {
+          const combined = prev.fwLogs + decoded.text;
+          return {
+            ...prev,
+            fwDebugSupported: true,
+            fwLogs: combined.length > 12000 ? combined.slice(-10000) : combined,
+          };
+        });
+        return;
+      }
+
+      if (decoded.kind === 'mixer') {
+        setMixer(decoded.mixer);
+        return;
+      }
+
+      if (decoded.kind === 'extState') {
+        if (decoded.slotIdx < 8) {
+          setActiveSlotIdx(decoded.slotIdx);
+          if (decoded.slotName) {
+            setSlotNames((prev) => {
+              const next = [...prev];
+              next[decoded.slotIdx] = decoded.slotName;
+              return next;
+            });
+          }
+        }
+        const unifiedAutoPreamp = Boolean(
+          decoded.dynamics?.autoPreampEnabled ?? decoded.dspPro?.autoPreampEnabled
+        );
+        setDynamics({ ...decoded.dynamics, autoPreampEnabled: unifiedAutoPreamp });
+        if (decoded.harmonics) setHarmonics(decoded.harmonics);
+        if (decoded.dspPro) setDspPro({ ...decoded.dspPro, autoPreampEnabled: unifiedAutoPreamp });
+        return;
+      }
+
+      if (decoded.kind === 'profile') {
+        setLinkedStereo(decoded.linkedStereo);
+        setAbBypass(decoded.abBypass);
+        if (
+          decoded.sampleRateHz === 44100 ||
+          decoded.sampleRateHz === 48000 ||
+          decoded.sampleRateHz === 96000
+        ) {
+          setSampleRateHz(decoded.sampleRateHz);
+        }
+        setPreampDb(decoded.preampDb);
+        if (decoded.activeSlot < 8) setActiveSlotIdx(decoded.activeSlot);
+        setMixer((prev) =>
+          sanitizeMixerConfig({
+            ...prev,
+            ...decoded.mixerPartial,
+          })
+        );
+
+        const isRightTarget = decoded.channel === CH_RIGHT && !decoded.linkedStereo;
+        if (isRightTarget) {
           setRightBands((prev) => applyProfileBandUpdate(prev, decoded));
+        } else {
+          setLeftBands((prev) => applyProfileBandUpdate(prev, decoded));
+          if (decoded.linkedStereo) {
+            setRightBands((prev) => applyProfileBandUpdate(prev, decoded));
+          }
+        }
+
+        if (decoded.linkedStereo) {
+          setSelectedChannel(CH_LINKED);
+        } else if (selectedChannelRef.current === CH_LINKED) {
+          setSelectedChannel(CH_LEFT);
         }
       }
+    },
+    [recordHidTrace]
+  );
 
-      if (decoded.linkedStereo) {
-        setSelectedChannel(CH_LINKED);
-      } else if (selectedChannelRef.current === CH_LINKED) {
-        setSelectedChannel(CH_LEFT);
+  const handleDebugProbe = useCallback(async () => {
+    if (!enableDebugSuite) return;
+    if (debugProbeTimerRef.current) clearTimeout(debugProbeTimerRef.current);
+    fwDebugRef.current = { supported: false, caps: 0 };
+    debugProbeTimerRef.current = setTimeout(() => {
+      if (!fwDebugRef.current.supported) {
+        setDebugState((prev) => ({ ...prev, fwDebugSupported: false, probe: null }));
       }
-    }
-  }, []);
+    }, 350);
+    await sendReport(encodeDebugProbe());
+  }, [enableDebugSuite, sendReport]);
 
   const handleConnectToggle = useCallback(async () => {
     const curDev = hidDeviceRef.current;
@@ -217,6 +313,8 @@ export function useAscendanceDevice({ onClearSelection } = {}) {
         hidDeviceRef.current = null;
         sendQueueRef.current = Promise.resolve(false);
         setConnected(false);
+        fwDebugRef.current = { supported: false, caps: 0 };
+        setDebugState((prev) => ({ ...prev, fwDebugSupported: false, probe: null, telemetry: null }));
         appendLog('Disconnected from device.');
       }
       return;
@@ -244,10 +342,13 @@ export function useAscendanceDevice({ onClearSelection } = {}) {
       setConnected(true);
       appendLog(`Connected to ${device.productName || 'ASCENDANCE Hi-Fi DAC'}`);
       await fetchAllSlotState();
+      if (enableDebugSuite) {
+        await handleDebugProbe();
+      }
     } catch (err) {
       appendLog(`Connection error: ${err.message}`);
     }
-  }, [appendLog, fetchAllSlotState, handleInputReport]);
+  }, [appendLog, enableDebugSuite, fetchAllSlotState, handleDebugProbe, handleInputReport]);
 
   const replaceActiveBands = useCallback(
     (nextBands) => {
@@ -683,6 +784,155 @@ export function useAscendanceDevice({ onClearSelection } = {}) {
     appendLog(`Cleared FIR impulse on Ch${selectedChannel}.`);
   }, [appendLog, selectedChannel, sendReport]);
 
+  const stopClientTone = useCallback(() => {
+    const wa = webAudioRef.current;
+    if (wa.sweepTimer) {
+      clearInterval(wa.sweepTimer);
+      wa.sweepTimer = null;
+    }
+    if (wa.osc) {
+      try {
+        wa.osc.stop();
+        wa.osc.disconnect();
+      } catch (_) {}
+      wa.osc = null;
+    }
+    if (wa.gain) {
+      try {
+        wa.gain.disconnect();
+      } catch (_) {}
+      wa.gain = null;
+    }
+  }, []);
+
+  useEffect(() => () => stopClientTone(), [stopClientTone]);
+
+  const handleDebugTelemetry = useCallback(
+    async (enabled, rateHz = 4, resetCounters = false) => {
+      await sendReport(encodeDebugTelemetry(enabled ? 1 : 0, rateHz, resetCounters));
+    },
+    [sendReport]
+  );
+
+  const handleDebugLogCtrl = useCallback(
+    async (enabled, flushNow = false) => {
+      await sendReport(encodeDebugLogCtrl(enabled, 0, flushNow));
+    },
+    [sendReport]
+  );
+
+  const handleDebugTone = useCallback(
+    async (mode, negDb = 12, freqHz = 1000, sweepSec = 8) => {
+      const safeNegDb = clamp(Number(negDb) || 12, 3, 60);
+      const safeFreq = clamp(Number(freqHz) || 1000, 20, 20000);
+      const safeSweep = clamp(Number(sweepSec) || 8, 1, 30);
+
+      const useFw =
+        hidDeviceRef.current?.opened &&
+        fwDebugRef.current.supported &&
+        (fwDebugRef.current.caps & DEBUG_CAP_TONE_GEN) !== 0;
+
+      stopClientTone();
+
+      if (useFw) {
+        await sendReport(encodeDebugTone(mode, safeNegDb, safeFreq, safeSweep));
+        setDebugState((prev) => ({ ...prev, toneMode: mode, toneSource: 'firmware' }));
+        return;
+      }
+
+      if (mode === 0) {
+        setDebugState((prev) => ({ ...prev, toneMode: 0, toneSource: 'client' }));
+        return;
+      }
+
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (!AudioCtx) {
+        appendLog('WebAudio unavailable for client fallback tone.');
+        return;
+      }
+      const wa = webAudioRef.current;
+      if (!wa.ctx) wa.ctx = new AudioCtx();
+      if (wa.ctx.state === 'suspended') await wa.ctx.resume();
+
+      const osc = wa.ctx.createOscillator();
+      const gain = wa.ctx.createGain();
+      osc.type = 'sine';
+      gain.gain.value = Math.pow(10, -safeNegDb / 20);
+      osc.frequency.setValueAtTime(mode === 2 ? 20 : safeFreq, wa.ctx.currentTime);
+      osc.connect(gain);
+      gain.connect(wa.ctx.destination);
+      osc.start();
+      wa.osc = osc;
+      wa.gain = gain;
+
+      if (mode === 2) {
+        const startSweep = () => {
+          if (!wa.osc || !wa.ctx) return;
+          const now = wa.ctx.currentTime;
+          wa.osc.frequency.cancelScheduledValues(now);
+          wa.osc.frequency.setValueAtTime(20, now);
+          wa.osc.frequency.exponentialRampToValueAtTime(20000, now + safeSweep);
+        };
+        startSweep();
+        wa.sweepTimer = setInterval(startSweep, safeSweep * 1000);
+      }
+
+      setDebugState((prev) => ({ ...prev, toneMode: mode, toneSource: 'client' }));
+    },
+    [appendLog, sendReport, stopClientTone]
+  );
+
+  const handleDebugBootloader = useCallback(async () => {
+    stopClientTone();
+    await sendReport(encodeDebugBootloader());
+    appendLog('Sent Reboot-to-Download-Mode (0x74) command.');
+  }, [appendLog, sendReport, stopClientTone]);
+
+  const handleClearDebugLogs = useCallback(() => {
+    setDebugState((prev) => ({ ...prev, fwLogs: '' }));
+  }, []);
+
+  const handleClearHidTrace = useCallback(() => {
+    setDebugState((prev) => ({ ...prev, hidTrace: [] }));
+  }, []);
+
+  const handleExportDebugBundle = useCallback(() => {
+    const bundle = {
+      exportedAt: new Date().toISOString(),
+      client: 'ASCENDANCE WebHID Debug Suite',
+      connected,
+      sampleRateHz,
+      activeSlotIdx,
+      abBypass,
+      preampDb,
+      leftBands,
+      rightBands,
+      dynamics,
+      harmonics,
+      dspPro,
+      mixer,
+      debug: debugState,
+    };
+    downloadTextFile(
+      `ascendance-debug-report-${Date.now()}.json`,
+      JSON.stringify(bundle, null, 2),
+      'application/json'
+    );
+  }, [
+    abBypass,
+    activeSlotIdx,
+    connected,
+    debugState,
+    dspPro,
+    dynamics,
+    harmonics,
+    leftBands,
+    mixer,
+    preampDb,
+    rightBands,
+    sampleRateHz,
+  ]);
+
   return {
     state: {
       linkedStereo,
@@ -701,6 +951,7 @@ export function useAscendanceDevice({ onClearSelection } = {}) {
       harmonics,
       dspPro,
       logs,
+      debugState,
     },
     actions: {
       handleConnectToggle,
@@ -728,6 +979,14 @@ export function useAscendanceDevice({ onClearSelection } = {}) {
       handleChangePower,
       handleUploadFirFile,
       handleClearFir,
+      handleDebugProbe,
+      handleDebugTelemetry,
+      handleDebugLogCtrl,
+      handleDebugTone,
+      handleDebugBootloader,
+      handleClearDebugLogs,
+      handleClearHidTrace,
+      handleExportDebugBundle,
     },
   };
 }

@@ -8,6 +8,10 @@ import com.ascendance.dac.usb.HidIncomingMessage
 internal object HidStateReducer {
 
     fun reduce(state: DacUiState, msg: HidIncomingMessage): DacUiState = when (msg) {
+        is HidIncomingMessage.DebugProbeReport,
+        is HidIncomingMessage.DebugTelemetryReport,
+        is HidIncomingMessage.DebugLogChunkReport -> state
+
         is HidIncomingMessage.MixerMatrixReport -> state.copy(mixer = msg.mixer)
 
         is HidIncomingMessage.ExtendedStateReport -> {

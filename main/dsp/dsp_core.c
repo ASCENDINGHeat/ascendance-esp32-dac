@@ -1,5 +1,6 @@
 #include "dsp_internal.h"
 #include "audio_i2s.h"
+#include "debug_suite.h"
 #include "freertos/semphr.h"
 #include <stdatomic.h>
 
@@ -1962,6 +1963,7 @@ static void publish_block_metrics(float pk_l, float pk_r, float sq_sum_l, float 
     atomic_store_explicit(&s_vu_rms_u32_r, (uint32_t)s_vu_rms_rt_r, memory_order_release);
     if (lim_active) atomic_store_explicit(&s_vu_lim_active, true, memory_order_release);
     if (clipped)    atomic_store_explicit(&s_vu_clip_latched, true, memory_order_release);
+    debug_suite_record_clip_lim(clipped, lim_active);
     atomic_store_explicit(&s_vu_silence_ms, sil_ms, memory_order_release);
 }
 

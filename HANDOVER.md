@@ -1,35 +1,56 @@
-# Project ASCENDANCE — Engineering Handover (`v0.5.2` → `v0.5.3`)
+# Project ASCENDANCE — Session Handover (`v0.6.0` & Debug Suite)
 
-> **Status:** **Completed (`WP-1`..`WP-5` implemented & verified)**  
-> **Baseline Commit:** `e3cd0b7` (tag `v0.5.2`) → **Target Release:** `v0.5.3`  
-> **Detailed Task Spec:** [`docs/reference/code_review_remediation_v0.5.3.md`](docs/reference/code_review_remediation_v0.5.3.md)
-
----
-
-## 1. Completed Work Packages (`WP-1`..`WP-5`)
-
-1. **`WP-1` — Cross-Layer Protocol & DSP Parity (`060f2c0`):**
-   - Restored true `Off` bypass when `MIXER_MODE_CROSSFEED` (`7`) is paired with `crossfeed_level == 0` in [`main/dsp/dsp_mixer_fir.c`](main/dsp/dsp_mixer_fir.c), and reset `mixer.mode` to `0` (`STEREO`) when Crossfeed `Off` is selected in [`MatrixCard.jsx`](tools/webhid_tuner/src/components/MatrixCard.jsx) and [`ToneMatrixCrossfeedCard.kt`](tools/android_companion/app/src/main/java/com/ascendance/dac/ui/screens/tone/ToneMatrixCrossfeedCard.kt).
-   - Fixed Android [`PeqPacketCodec.kt`](tools/android_companion/app/src/main/java/com/ascendance/dac/usb/PeqPacketCodec.kt) crossfeed clamping from `0..2` to `0..3` so level `3` (`J. Meier 650 Hz / -9.5 dB`) survives hardware sync.
-   - Unified `autoPreampEnabled` across `CMD_SET_DYNAMICS` (`0x0B` bit 2) and `CMD_SET_DSP_PRO` (`0x0F` bit 4) in firmware, WebHID, and Android Companion.
-2. **`WP-2` — ESP32-S3 Firmware Stack Safety, Concurrency, UI & Zero-Pop Muting (`133c138`):**
-   - Offloaded multi-KB NVS blobs (`peq_fir_nvs_t` `2,072 B`, `peq_slot_nvs_v3_t` `568 B`) in [`main/dsp/dsp_nvs.c`](main/dsp/dsp_nvs.c) into Core 0 `static` BSS guarded by `s_nvs_io_mutex`, sanitized all 10 bands on boot, and raised `tusb_cfg.task.size` to `6,144 B` in [`main/usb/usb_uac.c`](main/usb/usb_uac.c).
-   - Eliminated unlocked `s_fir_upload_l/r` reads via `s_peq_lock` snapshot staging, validated sequential FIR chunk offsets, persisted `nvs_meta_v3` on FIR clear, added 15 ms linear crossfading for live `mixer` and `fir_enabled` transitions, and bypassed FIR during `A/B Bypass` (`0x08`).
-   - Computed boot-time `compute_auto_preamp_db()` in `peq_dsp_init()`, smoothed rapid `< 15 ms` crossfades without resetting `double`-precision sub-bass states, cleared lookahead limiter delay buffers on `false -> true` enable, and enforced unconditional `isfinite()` checks on band & HID updates.
-   - Retained PCNT quadrature sub-detent remainders (`s_enc_rem %= 4`) in [`main/hal/hal_controls.c`](main/hal/hal_controls.c), serialized multi-task SSD1306 I2C calls under `s_i2c_mutex`, fixed OLED `EQ Adjust` `[EXIT]` toolbar clipping and playback header overlap, replaced `"Saved to NVS"` with `"Saved to DAC"`, and implemented an atomic `audio_mute_reason_t` bitmask + `>= 15 ms` hold before `i2s_channel_disable()` in [`main/audio/audio_i2s.c`](main/audio/audio_i2s.c).
-3. **`WP-3` — WebHID Tuner Transport, Parsers & PWA (`ca868d7`):**
-   - Serialized WebHID `sendReport` writes via a FIFO Promise queue, added `navigator.hid` `disconnect` handling, cancelled active band throttles on curve/channel transitions, fixed React updater purity, hardened `0x13`/`0xFD` bounds, added `WAVE_FORMAT_EXTENSIBLE` float32 + 8-bit/signed 24-bit PCM + comment-stripped `.txt` FIR parsing, hardened `NaN` & blur-revert inputs, and switched `public/sw.js` to network-first HTML navigation with version-stamped cache names.
-4. **`WP-4` — Android Companion Transport, Offline Push, SAF & Compose (`31bf007`):**
-   - Replaced unordered `scope.launch` fallback in [`AscendanceUsbTransport.kt`](tools/android_companion/app/src/main/java/com/ascendance/dac/usb/AscendanceUsbTransport.kt) with a 256-slot FIFO `DROP_OLDEST` `Channel`, `@Volatile` handles, disconnect queue draining, and `scope.cancel()` on `release()`.
-   - Added `0x0F`, `0x0C`, and `0x08` packets to `DacViewModel.pushCurrentStateToHardware()`, added `dspProThrottleJob` and stale-throttle cancellation, detected WAV FIR files by `RIFF`/`WAVE` header magic for opaque SAF `content://` URIs with `OpenableColumns.DISPLAY_NAME` resolution, added `isFinite()` guards, code-point-safe 16-byte UTF-8 slot truncation, right-channel `HidStateReducer` clamping, and focus-safe `MatrixCoeffField` editing.
-5. **`WP-5` — Versioning, CI Workflows & Documentation Sync:**
-   - Bumped WebHID (`0.5.3`) and Android Companion (`versionCode = 6`, `versionName = "0.5.3"`), backfilled `[v0.5.1]`/`[v0.5.2]` and added `[v0.5.3]` in [`CHANGELOG.md`](CHANGELOG.md), tightened `.github/workflows/{build,android,release}.yml`, and synced all architecture documentation in [`README.md`](README.md) and `docs/`.
+**Date:** 2026-12-09
+**Active Branch:** `dev` (branched from `main` @ `v0.5.3` / `ce39fa7`)
+**Hardware Constraint (CRITICAL):** On-board CH340/CH430P USB-UART bridge is **dead**. Firmware is flashed via ESP32-S3 native USB-Serial/JTAG Download Mode (`GPIO 19/20`), and TinyUSB owns `GPIO 19/20` once booted — therefore **HID (`EP 0x02`/`0x82`) is the sole live diagnostic/log channel** (never add USB CDC, which would exhaust ESP32-S3's `1,024 B` shared DWC2 FIFO).
 
 ---
 
-## 2. Resolved Design Decisions
+## 1. Completed in This Session — Phase 1 / WP-D1 (Debug Suite)
 
-1. **`auto_preamp_enabled` (`0x0B` vs `0x0F`):** Firmware continues accepting `auto_preamp_enabled` on both `CMD_SET_DYNAMICS` (`0x0B` bit 2) and `CMD_SET_DSP_PRO` (`0x0F` bit 4) for backward compatibility, while WebHID and Android mirror the boolean across `dynamics` and `dspPro` state slices.
-2. **Live FIR & Mixer Switching:** Live `fir_enabled` (wet/dry) and `mixer` transitions route through a 15 ms linear crossfade on Core 1 in addition to `s_peq_lock` snapshot staging (Invariant 5).
-3. **`A/B Bypass` Scope for FIR:** `A/B Bypass` (`0x08`) also bypasses FIR convolution over the 15 ms crossfade so A/B compares full DSP against a true flat reference.
-4. **Release Tagging:** `WP-1`..`WP-5` are committed as 5 distinct commits on `main` and verified via local tests + GitHub Actions CI (`build.yml` & `android.yml`); `v0.5.3` git tag creation is deferred until explicitly requested.
+Implemented the single-codebase, backwards- & forwards-compatible **Debug Suite** across Firmware, WebHID, and Android:
+
+### Frozen Opt-In Diagnostic HID Protocol (`v1.0`, Magic `0x4551`, 64 B)
+- **Host → DAC (`0x70..0x74`):**
+  - `0x70` `CMD_DEBUG_PROBE` → replies `0xFC` `sub_type=0x01` (`proto_ver=0x10`, `cap_mask` bits `0..3`, `esp_reset_reason()`, `crash_detected` flag, `RTC_NOINIT` `boot_count`, 8-char ELF SHA, 8-char FW version, `uptime_sec`).
+  - `0x71` `CMD_DEBUG_TELEMETRY` (`mode` 0/1/2, `rate_hz` 1..10, `reset_counters`) → streams `0xFC` `sub_type=0x02` (Core 1 `cpu_load_pct_x10`, `avg_block_us`, `peak_block_us`, `budget_us`, `underrun_count`, `clip_count`, `limiter_count`, `free_heap_bytes`, `core1_stack_hwm`, `core0_stack_hwm`, `sample_rate_hz`, `tone_mode`, `log_dropped`, `tone_freq_hz`).
+  - `0x72` `CMD_DEBUG_TONE` (`mode` 0=off/1=sine/2=log-sweep, `neg_db` clamped `3..60` for ear safety, `freq_hz` `20..20000`, `sweep_sec_x10` `10..300`) → injects 24-bit float32-generated stereo test signal pre-DSP on Core 1; auto-stops on USB disconnect. Clients gracefully fall back to WebAudio / Android `AudioTrack` when connected to Release/Legacy FW.
+  - `0x73` `CMD_DEBUG_LOG_CTRL` (`enabled`, `min_level`, `flush_now`) → streams `0xFC` `sub_type=0x03` (`seq`, `chunk_len <= 55`, `dropped_total`, UTF-8 log bytes) from a static `4 KB` BSS ring buffer hooked via `esp_log_set_vprintf()` (never blocks Core 1).
+  - `0x74` `CMD_DEBUG_BOOTLOADER` (`band_idx=1`, `reserved[0..3]=0xB00710AD`) → asserts `GPIO 7 LOW` (`AUDIO_MUTE_RECLOCK`) for `25 ms`, writes `RTC_CNTL_FORCE_DOWNLOAD_BOOT`, calls `esp_restart()`.
+- **Backwards & Forwards Compat:** Release FW (`v0.5.x`) safely ignores `0x70..0x74`; Debug clients detect probe timeout (`350 ms`) and switch to Release FW Compat Mode. Release clients never send `0x70..0x74` so Debug FW emits zero unsolicited `0xFC` frames. Unknown future `0xFC` `sub_type`s safely return `null`.
+
+### Files Changed / Added in WP-D1
+- **Firmware:** [`main/Kconfig.projbuild`](main/Kconfig.projbuild) (`CONFIG_ASCENDANCE_DEBUG_SUITE`), [`sdkconfig.debug`](sdkconfig.debug), [`main/usb/usb_hid.h`](main/usb/usb_hid.h), [`main/usb/usb_hid.c`](main/usb/usb_hid.c), [`main/hal/debug_suite.h`](main/hal/debug_suite.h), [`main/hal/debug_suite.c`](main/hal/debug_suite.c), [`main/CMakeLists.txt`](main/CMakeLists.txt), [`main/dsp/dsp_core.c`](main/dsp/dsp_core.c), [`main/main.c`](main/main.c).
+- **WebHID (`VITE_DEBUG_SUITE=1`):** [`tools/webhid_tuner/scripts/build-singlefile.mjs`](tools/webhid_tuner/scripts/build-singlefile.mjs), [`tools/webhid_tuner/src/hid/protocol.js`](tools/webhid_tuner/src/hid/protocol.js), [`tools/webhid_tuner/src/hooks/useAscendanceDevice.js`](tools/webhid_tuner/src/hooks/useAscendanceDevice.js), [`tools/webhid_tuner/src/components/DebugSuitePanel.jsx`](tools/webhid_tuner/src/components/DebugSuitePanel.jsx), [`tools/webhid_tuner/src/components/HeaderBar.jsx`](tools/webhid_tuner/src/components/HeaderBar.jsx), [`tools/webhid_tuner/src/App.jsx`](tools/webhid_tuner/src/App.jsx), [`tools/webhid_tuner/tests/webhidTuner.test.js`](tools/webhid_tuner/tests/webhidTuner.test.js) (**16/16 Vitest passing**, release & debug single-file bundles verified).
+- **Android (`BuildConfig.DEBUG_SUITE` + side-by-side `.debug` APK):** [`tools/android_companion/app/build.gradle.kts`](tools/android_companion/app/build.gradle.kts), [`tools/android_companion/app/src/debug/res/values/strings.xml`](tools/android_companion/app/src/debug/res/values/strings.xml) (`"ASCENDANCE Debug"`), [`PeqPacketCodec.kt`](tools/android_companion/app/src/main/java/com/ascendance/dac/usb/PeqPacketCodec.kt), [`AscendanceUsbTransport.kt`](tools/android_companion/app/src/main/java/com/ascendance/dac/usb/AscendanceUsbTransport.kt), [`HidStateReducer.kt`](tools/android_companion/app/src/main/java/com/ascendance/dac/ui/HidStateReducer.kt), [`DebugSuiteController.kt`](tools/android_companion/app/src/main/java/com/ascendance/dac/ui/DebugSuiteController.kt), [`DebugTab.kt`](tools/android_companion/app/src/main/java/com/ascendance/dac/ui/screens/DebugTab.kt), [`DacViewModel.kt`](tools/android_companion/app/src/main/java/com/ascendance/dac/ui/DacViewModel.kt), [`MainActivity.kt`](tools/android_companion/app/src/main/java/com/ascendance/dac/MainActivity.kt), [`PeqPacketCodecTest.kt`](tools/android_companion/app/src/test/java/com/ascendance/dac/PeqPacketCodecTest.kt).
+
+---
+
+## 2. Immediate Next Step — Phase 1 / WP-D2 (CI Trigger Refactoring)
+
+1. Split `.github/workflows/build.yml` into narrow path-filtered **`.github/workflows/firmware.yml`** and **`.github/workflows/webhid.yml`** (triggering on `push` to `main` + `pull_request` targeting `main`).
+2. Narrow `.github/workflows/android.yml` to `push` to `main` + `pull_request` targeting `main`.
+3. Add **`.github/workflows/debug-suite.yml`** (NO release tag!):
+   - Triggers: `push` with `branches-ignore: [ "main" ]` + `workflow_dispatch` with `build_firmware`, `build_webhid`, `build_android` booleans (default `true`).
+   - Builds:
+     - Firmware: `idf.py -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.debug" build` → upload merged `.bin` + `.elf` (14-day retention).
+     - WebHID: `VITE_DEBUG_SUITE=1 npm run build` + `npm test` → upload debug `index.html` (14-day retention).
+     - Android: `gradle testDebugUnitTest lintDebug assembleDebug` → upload side-by-side `.debug` APK (14-day retention).
+4. Push `dev` to origin, verify `debug-suite.yml` passes green, and download artifacts for real-hardware profiling of **BUG-02, BUG-03, BUG-04**.
+
+---
+
+## 3. Queued Roadmap — Phase 2 (`v0.6.0` DSP Fixes, QoL & Android Effect-Rack Redesign)
+
+### Confirmed Bugs (Root Causes Verified in Code)
+- **BUG-01 (Android IME Overlap):** `MainActivity.kt` calls `enableEdgeToEdge()` without `Modifier.imePadding()` on lists/sheets/dialogs.
+- **BUG-02 (Exciter `Tape` & `Sheen` Distort, `Tube` Clean):** `eval_exciter_sample()` in `main/dsp/dsp_core.c` runs inside 2× OS (`24` allpass/stereo sample); `Tape` (`8` `fdiv`/sample) & `Sheen` (`12` `fdiv`/sample) call `fast_tanh_f()` twice (software ~20-cycle division on Xtensa LX7) + hard-clamp kink at `|u|=3` causing aliasing. **Fix:** Division-free, band-limited FMA polynomial waveshapers for Exciter & Bass Enhancer.
+- **BUG-03 (All Dynamics ON Distorts):** Cumulative Core 1 CPU underrun (Loudness `80 Hz` software `double` + Harmonics divisions) + `compute_auto_preamp_db()` omits Dynamic Bass (`+6 dB`) and caps at `-12 dB`. **Fix:** TPT SVF + division-free harmonics + include Dynamic Bass & Tone Control in Auto-Preamp with `-18 dB` floor.
+- **BUG-04 (Sub-Bass PEQ `< 120 Hz` Distorts for All Filter Types):** `dsp_biquad.c:160` sets `use_double = (freq_hz < 120.0f)`, running software-emulated `double` DF2T (~700 cycles/sample/ch, 4× during crossfade) on Xtensa LX7. **Fix:** Replace `use_double` with hardware `float32` **Cytomic/TPT State Variable Filter (SVF)** for `< 120 Hz` PEQ, Loudness `80 Hz`, and Tone Control Bass `100 Hz`.
+
+### Locked `v0.6.0` Feature & UI Decisions
+- **WP-0 (Firmware DSP):** TPT SVF (`< 120 Hz`), division-free FMA harmonics, **Dedicated Firmware Tone Control (`Bass / Treble ±6.0 dB`, `0.5 dB` steps)** stacked after 10-band PEQ (additive HID/NVS fields with safe `v0.5.x` migration), updated Auto-Preamp (`-18 dB` cap).
+- **WP-1 (Firmware OLED):** Replace 18-item flat menu with 2-level categorized submenus (`EQ & Presets >`, `Tone & DSP >`, `Output & Sys >`, `Save to DAC *`, `Exit Menu`) + unsaved `*` dirty badge (`<= 20` chars/line).
+- **WP-2 (WebHID):** Parametric / **Client-side 10-Band Graphic EQ (`31 Hz–16 kHz`, `Q=1.41`)** switcher, Tone Control card, unsaved badge, 30-step Undo/Redo + Revert, keyboard shortcuts, auto-reconnect, **Local Preset Library with in-place overwrite** + push to any slot (1–8), 8-slot JSON backup/restore, client-side per-band Bypass/Solo, click-to-edit inline numeric input on all sliders.
+- **WP-3 (Android Companion Redesign):** Full **ViPER4Android / Wavelet Grouped Effect-Rack** UI (`EQ & FILTERING` / `HARMONICS & DYNAMICS` / `SPATIAL & OUTPUT`) with collapsible live PEQ/GEQ card, 1-tap switches, sticky top bar (`Slot · Name ▾` + `Unsaved` + Undo + A/B + Save), `Presets & Slots` & `DAC & OLED` `ModalBottomSheet`s, tap-value-pill IME-safe numeric dialog on all sliders, Local Preset in-place overwrite, 8-slot JSON backup/restore parity with WebHID, and **BUG-01** `imePadding()` fix.
+- **WP-4 (Parity, Tests & Docs):** Sync `v0.6.0` HID protocol, shared 8-slot JSON schema tests, Vitest + Gradle + ESP-IDF v6.1 CI verification, and updated docs.

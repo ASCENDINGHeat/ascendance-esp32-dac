@@ -8,6 +8,11 @@ import {
   CH_LEFT,
   CH_LINKED,
   CH_RIGHT,
+  CMD_DEBUG_BOOTLOADER,
+  CMD_DEBUG_LOG_CTRL,
+  CMD_DEBUG_PROBE,
+  CMD_DEBUG_TELEMETRY,
+  CMD_DEBUG_TONE,
   CMD_FACTORY_RESET_SLOT,
   CMD_GET_ACTIVE_PROFILE,
   CMD_SAVE_TO_PRESET,
@@ -23,10 +28,20 @@ import {
   CMD_SET_POWER_CFG,
   CMD_SET_PREAMP_LIVE,
   CMD_UPLOAD_FIR_CHUNK,
+  DEBUG_BOOTLOADER_MAGIC,
+  DEBUG_SUB_LOG_CHUNK,
+  DEBUG_SUB_PROBE_RESP,
+  DEBUG_SUB_TELEMETRY,
+  SUB_DEBUG,
   SUB_MIXER,
   WEBHID_MAGIC_16,
   decodeInputReport,
   encodeAbBypass,
+  encodeDebugBootloader,
+  encodeDebugLogCtrl,
+  encodeDebugProbe,
+  encodeDebugTelemetry,
+  encodeDebugTone,
   encodeDualMonoMode,
   encodeDynamicsConfig,
   encodeFactoryResetSlot,
@@ -542,5 +557,123 @@ describe('WebHID Tuner DSP, Protocol & Parsers', () => {
     expect(extTaps).toHaveLength(2);
     expect(extTaps[0]).toBeCloseTo(0.75, 5);
     expect(extTaps[1]).toBeCloseTo(-0.125, 5);
+  });
+
+  it('encodes Debug Suite 0x70..0x74 commands and decodes 0xFC probe, telemetry, log, and unknown future subtypes', () => {
+    const probePkt = encodeDebugProbe();
+    expect(probePkt).toHaveLength(64);
+    expect(new DataView(probePkt.buffer).getUint8(2)).toBe(CMD_DEBUG_PROBE);
+
+    const telemPkt = encodeDebugTelemetry(1, 20, true);
+    const tdv = new DataView(telemPkt.buffer);
+    expect(tdv.getUint8(2)).toBe(CMD_DEBUG_TELEMETRY);
+    expect(tdv.getUint8(3)).toBe(1);
+    expect(tdv.getUint8(4)).toBe(10); // clamped max rate
+    expect(tdv.getUint8(5)).toBe(1);
+
+    const tonePkt = encodeDebugTone(2, 1, 60, 8);
+    const tndv = new DataView(tonePkt.buffer);
+    expect(tndv.getUint8(2)).toBe(CMD_DEBUG_TONE);
+    expect(tndv.getUint8(3)).toBe(2);
+    expect(tndv.getUint8(4)).toBe(3); // clamped ear-safety floor -3 dBFS
+    expect(tndv.getUint16(6, true)).toBe(60);
+    expect(tndv.getInt16(8, true)).toBe(80);
+
+    const logPkt = encodeDebugLogCtrl(true, 3, true);
+    const ldv = new DataView(logPkt.buffer);
+    expect(ldv.getUint8(2)).toBe(CMD_DEBUG_LOG_CTRL);
+    expect(ldv.getUint8(3)).toBe(1);
+    expect(ldv.getUint8(5)).toBe(1);
+
+    const bootPkt = encodeDebugBootloader();
+    const bdv = new DataView(bootPkt.buffer);
+    expect(bdv.getUint8(2)).toBe(CMD_DEBUG_BOOTLOADER);
+    expect(bdv.getUint8(3)).toBe(1);
+    expect(bdv.getUint32(12, true)).toBe(DEBUG_BOOTLOADER_MAGIC);
+
+    // Decode 0xFC Probe Response
+    const pBuf = new ArrayBuffer(64);
+    const pdv = new DataView(pBuf);
+    pdv.setUint16(0, WEBHID_MAGIC_16, true);
+    pdv.setUint8(2, CMD_DEBUG_PROBE);
+    pdv.setUint8(3, SUB_DEBUG);
+    pdv.setUint8(4, DEBUG_SUB_PROBE_RESP);
+    pdv.setUint8(5, 0x10);
+    pdv.setUint16(6, 0x000f, true);
+    pdv.setUint8(8, 4); // ESP_RST_PANIC
+    pdv.setUint8(9, 0x09); // telem active + crashDetected
+    pdv.setUint16(10, 7, true);
+    new Uint8Array(pBuf, 12, 8).set(new TextEncoder().encode('deadbeef'));
+    new Uint8Array(pBuf, 20, 7).set(new TextEncoder().encode('0.5.3-d'));
+    pdv.setUint32(28, 1234, true);
+
+    const probe = decodeInputReport(pdv);
+    expect(probe.kind).toBe('debugProbe');
+    expect(probe.protoMajor).toBe(1);
+    expect(probe.capMask).toBe(0x000f);
+    expect(probe.crashDetected).toBe(true);
+    expect(probe.bootCount).toBe(7);
+    expect(probe.fwGitSha).toBe('deadbeef');
+    expect(probe.fwVersion).toBe('0.5.3-d');
+    expect(probe.uptimeSec).toBe(1234);
+
+    // Decode 0xFC Telemetry
+    const mBuf = new ArrayBuffer(64);
+    const mdv = new DataView(mBuf);
+    mdv.setUint16(0, WEBHID_MAGIC_16, true);
+    mdv.setUint8(2, CMD_DEBUG_TELEMETRY);
+    mdv.setUint8(3, SUB_DEBUG);
+    mdv.setUint8(4, DEBUG_SUB_TELEMETRY);
+    mdv.setUint8(5, 0x10);
+    mdv.setUint16(6, 425, true);
+    mdv.setUint16(8, 425, true);
+    mdv.setUint16(10, 780, true);
+    mdv.setUint16(12, 1000, true);
+    mdv.setUint32(14, 3, true);
+    mdv.setUint32(18, 2, true);
+    mdv.setUint32(22, 9, true);
+    mdv.setUint32(26, 131072, true);
+    mdv.setUint16(30, 3200, true);
+    mdv.setUint16(32, 2400, true);
+    mdv.setUint32(34, 48000, true);
+    mdv.setUint8(38, 1);
+    mdv.setUint8(39, 0);
+    mdv.setUint16(40, 60, true);
+
+    const telem = decodeInputReport(mdv);
+    expect(telem.kind).toBe('debugTelemetry');
+    expect(telem.cpuLoadPct).toBeCloseTo(42.5, 1);
+    expect(telem.peakBlockUs).toBe(780);
+    expect(telem.underrunCount).toBe(3);
+    expect(telem.freeHeapBytes).toBe(131072);
+    expect(telem.toneFreqHz).toBe(60);
+
+    // Decode 0xFC Log Chunk
+    const gBuf = new ArrayBuffer(64);
+    const gdv = new DataView(gBuf);
+    gdv.setUint16(0, WEBHID_MAGIC_16, true);
+    gdv.setUint8(2, CMD_DEBUG_LOG_CTRL);
+    gdv.setUint8(3, SUB_DEBUG);
+    gdv.setUint8(4, DEBUG_SUB_LOG_CHUNK);
+    gdv.setUint8(5, 0x10);
+    gdv.setUint8(6, 11);
+    const msg = new TextEncoder().encode('I (12) DSP: ok\n');
+    gdv.setUint8(7, msg.length);
+    gdv.setUint8(8, 0);
+    new Uint8Array(gBuf, 9, msg.length).set(msg);
+
+    const logChunk = decodeInputReport(gdv);
+    expect(logChunk.kind).toBe('debugLog');
+    expect(logChunk.seq).toBe(11);
+    expect(logChunk.text).toBe('I (12) DSP: ok\n');
+
+    // Forward-compat: unknown future 0xFC subType safely returns null
+    const fBuf = new ArrayBuffer(64);
+    const fdv = new DataView(fBuf);
+    fdv.setUint16(0, WEBHID_MAGIC_16, true);
+    fdv.setUint8(2, 0x7f);
+    fdv.setUint8(3, SUB_DEBUG);
+    fdv.setUint8(4, 0x99);
+    expect(decodeInputReport(fdv)).toBeNull();
   });
 });
