@@ -50,28 +50,29 @@ Captured via **ASCENDANCE Android Debug Suite** (`48 kHz`, `uptime 258 s`, `rese
 
 ---
 
-## 3. Immediate Next Step — Phase 2 / WP-0 (Firmware DSP, Perf & Telemetry Fixes)
+## 3. Completed — Phase 2 / WP-0 (Firmware DSP, Perf & Telemetry Fixes)
 
-Implement **WP-0 (Firmware DSP)**:
-1. **BUG-04 Fix (TPT SVF `< 120 Hz`):** Replace `use_double` software-emulated `double` DF2T in `main/dsp/dsp_biquad.c` with hardware `float32` **Cytomic/TPT State Variable Filter (SVF)** for `< 120 Hz` PEQ bands, Equal Loudness `80 Hz` shelf, and Tone Control Bass `100 Hz` shelf.
-2. **BUG-02 Fix (Division-Free FMA Harmonics):** Replace `fast_tanh_f()` software divisions and `|u|=3` hard-clamp kinks in `eval_exciter_sample()` / Bass Enhancer (`main/dsp/dsp_core.c`, `main/dsp/dsp_harmonics.c`) with division-free, band-limited FMA polynomial waveshapers.
-3. **Dedicated Firmware Tone Control (`Bass / Treble ±6.0 dB`, `0.5 dB` steps):** Stack after 10-band PEQ with click-free 15 ms crossfade, additive HID/NVS fields (`dsp_pro_v1` / `0xFD` `reserved` bytes) and safe `v0.5.x` migration.
-4. **BUG-03 Fix (Auto-Preamp Headroom):** Include Dynamic Bass and Tone Control boosts in `compute_auto_preamp_db()` and extend Auto-Preamp floor from `-12 dB` to `-18 dB`.
-5. **Compiler Perf & Telemetry Accuracy:** Enable `CONFIG_COMPILER_OPTIMIZATION_PERF=y` (`-O2`) + `CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y` in [`sdkconfig.defaults`](sdkconfig.defaults); gate `s_dma_underruns` on active streaming in [`main/audio/audio_i2s.c`](main/audio/audio_i2s.c); normalize `avgUs`/`peakUs` per `1000 µs` budget in [`main/hal/debug_suite.c`](main/hal/debug_suite.c).
+Implemented **WP-0** on `dev` (pending CI + hardware capture verification):
+1. **BUG-04 Fix (TPT SVF `< 120 Hz`):** Replaced software-emulated `double` DF2T in [`main/dsp/dsp_biquad.c`](main/dsp/dsp_biquad.c) / [`main/dsp/dsp_core.c`](main/dsp/dsp_core.c) with hardware `float32` **Cytomic/TPT SVF** for `< 120 Hz` PEQ bands, Equal Loudness `80 Hz` shelf, Tone Control Bass `100 Hz` shelf, Dynamic Bass `90 Hz` LPF, and Bass Enhancer `< 120 Hz` LPF (`0.000188 dB` worst mag error vs. `float64` RBJ).
+2. **BUG-02 Fix (Division-Free FMA Harmonics):** Replaced `fast_tanh_f()` software divisions and `|u|=3` hard-clamp kinks in `eval_bass_sample()` / `eval_exciter_sample()` with `C1`-smooth `soft_sat_f()` + degree-2/3 FMA polynomial waveshapers.
+3. **Dedicated Firmware Tone Control (`Bass 100 Hz` / `Treble 10 kHz`, `±6.0 dB`):** Stacked after 10-band PEQ with 15 ms double-buffered crossfade, lossless `dsp_pro_v1` NVS `v1 -> v2` migration (`peq_dsp_pro_nvs_v2_t`), `0xFD` telemetry (`reserved[28]=2`, `reserved[32..33]`), and `0x0F` parsing gated on `flags & 0x80` (100% backwards-compatible with `v0.5.x` clients).
+4. **BUG-03 Fix (Auto-Preamp Headroom):** Included Tone Control shelves and Dynamic Bass (`20·log10(1 + amount/100)`) in `compute_auto_preamp_db()` and extended floor from `-12 dB` to `-18 dB` (`0xFD` `reserved[27]` cap `180`).
+5. **Compiler Perf & Telemetry Accuracy:** Enabled `CONFIG_COMPILER_OPTIMIZATION_PERF=y` (`-O2`) + `CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y` in [`sdkconfig.defaults`](sdkconfig.defaults); gated `s_dma_underruns` on active streaming in [`main/audio/audio_i2s.c`](main/audio/audio_i2s.c) + [`main/main.c`](main/main.c); normalized `avgUs`/`peakUs` per fixed `1000 µs` budget in [`main/hal/debug_suite.c`](main/hal/debug_suite.c).
 
 ---
 
-## 4. Queued Roadmap — Remaining Phase 2 (`v0.6.0` QoL & Android Effect-Rack Redesign)
+## 4. Immediate Next Step & Queued Micro-WP Roadmap (`v0.6.0`)
 
-### Confirmed Bugs (Root Causes Verified in Code)
-- **BUG-01 (Android IME Overlap):** `MainActivity.kt` calls `enableEdgeToEdge()` without `Modifier.imePadding()` on lists/sheets/dialogs.
-- **BUG-02 (Exciter `Tape` & `Sheen` Distort, `Tube` Clean):** `eval_exciter_sample()` in `main/dsp/dsp_core.c` runs inside 2× OS (`24` allpass/stereo sample); `Tape` (`8` `fdiv`/sample) & `Sheen` (`12` `fdiv`/sample) call `fast_tanh_f()` twice (software ~20-cycle division on Xtensa LX7) + hard-clamp kink at `|u|=3` causing aliasing. **Fix:** Division-free, band-limited FMA polynomial waveshapers for Exciter & Bass Enhancer.
-- **BUG-03 (All Dynamics ON Distorts):** Cumulative Core 1 CPU underrun (Loudness `80 Hz` software `double` + Harmonics divisions) + `compute_auto_preamp_db()` omits Dynamic Bass (`+6 dB`) and caps at `-12 dB`. **Fix:** TPT SVF + division-free harmonics + include Dynamic Bass & Tone Control in Auto-Preamp with `-18 dB` floor.
-- **BUG-04 (Sub-Bass PEQ `< 120 Hz` Distorts for All Filter Types):** `dsp_biquad.c:160` sets `use_double = (freq_hz < 120.0f)`, running software-emulated `double` DF2T (~700 cycles/sample/ch, 4× during crossfade) on Xtensa LX7. **Fix:** Replace `use_double` with hardware `float32` **Cytomic/TPT State Variable Filter (SVF)** for `< 120 Hz` PEQ, Loudness `80 Hz`, and Tone Control Bass `100 Hz`.
+To keep agent sessions short, focused (`1` subsystem, `2–6` files per turn), and keep every source file within `250–450 LOC`, the remaining `v0.6.0` work follows the **Micro-WP sequence** defined in [`docs/reference/modularization_plan_v0.6.0.md`](docs/reference/modularization_plan_v0.6.0.md):
 
-### Locked `v0.6.0` Feature & UI Decisions
-- **WP-0 (Firmware DSP):** TPT SVF (`< 120 Hz`), division-free FMA harmonics, **Dedicated Firmware Tone Control (`Bass / Treble ±6.0 dB`, `0.5 dB` steps)** stacked after 10-band PEQ (additive HID/NVS fields with safe `v0.5.x` migration), updated Auto-Preamp (`-18 dB` cap).
-- **WP-1 (Firmware OLED):** Replace 18-item flat menu with 2-level categorized submenus (`EQ & Presets >`, `Tone & DSP >`, `Output & Sys >`, `Save to DAC *`, `Exit Menu`) + unsaved `*` dirty badge (`<= 20` chars/line).
-- **WP-2 (WebHID):** Parametric / **Client-side 10-Band Graphic EQ (`31 Hz–16 kHz`, `Q=1.41`)** switcher, Tone Control card, unsaved badge, 30-step Undo/Redo + Revert, keyboard shortcuts, auto-reconnect, **Local Preset Library with in-place overwrite** + push to any slot (1–8), 8-slot JSON backup/restore, client-side per-band Bypass/Solo, click-to-edit inline numeric input on all sliders.
-- **WP-3 (Android Companion Redesign):** Full **ViPER4Android / Wavelet Grouped Effect-Rack** UI (`EQ & FILTERING` / `HARMONICS & DYNAMICS` / `SPATIAL & OUTPUT`) with collapsible live PEQ/GEQ card, 1-tap switches, sticky top bar (`Slot · Name ▾` + `Unsaved` + Undo + A/B + Save), `Presets & Slots` & `DAC & OLED` `ModalBottomSheet`s, tap-value-pill IME-safe numeric dialog on all sliders, Local Preset in-place overwrite, 8-slot JSON backup/restore parity with WebHID, and **BUG-01** `imePadding()` fix.
-- **WP-4 (Parity, Tests & Docs):** Sync `v0.6.0` HID protocol, shared 8-slot JSON schema tests, Vitest + Gradle + ESP-IDF v6.1 CI verification, and updated docs.
+- **Next Up — `WP-0b` (Firmware DSP Split, zero behavior change):** Split `dsp_core.c` (`2,284` LOC) → `dsp_state.c`, `dsp_api.c`, `dsp_rt_kernels.h` (`static inline` Core 1 hot path), `dsp_rt_pipeline.c`; split `dsp_biquad.c` → `+ dsp_curve_preamp.c`; update `main/CMakeLists.txt`.
+- **`WP-1a` (Firmware UI Split):** Split `ui_oled.c` (`+ ui_oled_views.c`, `ui_oled_menu.c`) and `main.c` (`+ ui_menu_ctrl.c`, `ui_eq_editor.c`).
+- **`WP-1b` (Firmware OLED 2-Level Menu):** Categorized submenus (`EQ & Presets >`, `Tone & DSP >`, `Output & Sys >`, `Save to DAC *`, `Exit Menu`) + Tone Control items + unsaved `*` dirty badge (`<= 20` chars/line).
+- **`WP-2a` (WebHID Core Split + Codec Parity):** Split `hid/protocol.js` & `useAscendanceDevice.js` (thin facade + 4 domain hooks); add `0x0F`/`0xFD` Tone Control & `-18 dB` Auto-Preamp parity.
+- **`WP-2b` (WebHID EQ & Tone UI):** Split `BandGrid.jsx` (`+ BandRow.jsx`); add PEQ / 10-Band GEQ (`31 Hz–16 kHz`, `Q=1.41`) switcher, per-band Bypass/Solo, Tone Control card, and inline click-to-edit numeric inputs.
+- **`WP-2c` (WebHID Workflow QoL):** Unsaved badge, 30-step Undo/Redo + Revert, keyboard shortcuts, auto-reconnect, Local Preset in-place overwrite + push to any slot (1–8), 8-slot JSON backup/restore.
+- **`WP-3a` (Android Core Split + Codec + BUG-01):** Split `PeqPacketCodec.kt` & `DacViewModel.kt` (thin facade + 3 controllers); add `v0.6.0` Tone Control / `-18 dB` parity, Undo/Redo, and **BUG-01** `Modifier.imePadding()` fix.
+- **`WP-3b` (Android Effect-Rack UI):** ViPER4Android/Wavelet Grouped Effect-Rack (`EQ & FILTERING` / `HARMONICS & DYNAMICS` / `SPATIAL & OUTPUT`), collapsible PEQ/GEQ + Tone card, sticky top bar, tap-value-pill IME-safe numeric dialog.
+- **`WP-3c` (Android Sheets & Backup):** Replace `PresetsTab.kt` with `PresetsSlotsSheet` & `DacOledSheet` `ModalBottomSheet`s, Local Preset in-place overwrite, 8-slot JSON backup/restore parity.
+- **`WP-4a` / `WP-4b` / `WP-4c` (Tests, Docs & Firmware Hygiene):** Sync `docs/protocol/hid_vectors.json` + shared 8-slot JSON schema tests (`WP-4a`), update `docs/` & `README.md` (`WP-4b`), optional split of remaining `500–770 LOC` firmware files (`usb_uac.c`, `usb_hid.c`, `debug_suite.c`, `dsp_nvs.c`) (`WP-4c`).
+
