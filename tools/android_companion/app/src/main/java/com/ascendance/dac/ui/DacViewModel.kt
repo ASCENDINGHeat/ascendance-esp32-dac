@@ -1025,29 +1025,8 @@ class DacViewModel(application: Application) : AndroidViewModel(application) {
         _debugState.update { it.copy(hidTrace = emptyList()) }
     }
 
-    fun buildDebugReportJson(): String {
-        val st = _uiState.value
-        val dbg = _debugState.value
-        val p = dbg.probe
-        val t = dbg.telemetry
-        return buildString {
-            append("{\n")
-            append("  \"client\": \"ASCENDANCE Android Debug Suite\",\n")
-            append("  \"connected\": ${st.usbInfo.connected},\n")
-            append("  \"sampleRateHz\": ${st.sampleRateHz},\n")
-            append("  \"activeSlot\": ${st.activePresetSlot},\n")
-            append("  \"fwDebugSupported\": ${dbg.fwDebugSupported},\n")
-            if (p != null) {
-                append("  \"probe\": {\"proto\": \"${p.protoMajor}.${p.protoMinor}\", \"sha\": \"${p.fwGitSha}\", \"ver\": \"${p.fwVersion}\", \"bootCount\": ${p.bootCount}, \"resetReason\": ${p.resetReason}, \"crash\": ${p.crashDetected}, \"uptimeSec\": ${p.uptimeSec}},\n")
-            }
-            if (t != null) {
-                append("  \"telemetry\": {\"cpuPct\": ${t.cpuLoadPct}, \"avgUs\": ${t.avgBlockUs}, \"peakUs\": ${t.peakBlockUs}, \"budgetUs\": ${t.budgetUs}, \"underruns\": ${t.underrunCount}, \"clips\": ${t.clipCount}, \"limiter\": ${t.limiterCount}, \"freeHeap\": ${t.freeHeapBytes}, \"hwmC1\": ${t.core1StackHwm}, \"hwmC0\": ${t.core0StackHwm}},\n")
-            }
-            val safeLogs = dbg.fwLogs.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n")
-            append("  \"fwLogs\": \"$safeLogs\"\n")
-            append("}\n")
-        }
-    }
+    fun buildDebugReportJson(): String =
+        DebugReportFormatter.buildJson(_uiState.value, _debugState.value)
 
     private fun appendLog(line: String) {
         val stamped = "[${timeFmt.format(Date())}] $line"

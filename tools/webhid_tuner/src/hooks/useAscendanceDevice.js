@@ -18,6 +18,7 @@ import {
   DEFAULT_MIXER,
   SUB_EXT_STATE,
   SUB_MIXER,
+  buildDebugReportBundle,
   decodeInputReport,
   defaultSlotNames,
   encodeAbBypass,
@@ -897,13 +898,13 @@ export function useAscendanceDevice({ onClearSelection, enableDebugSuite = false
   }, []);
 
   const handleExportDebugBundle = useCallback(() => {
-    const bundle = {
-      exportedAt: new Date().toISOString(),
-      client: 'ASCENDANCE WebHID Debug Suite',
+    const bundle = buildDebugReportBundle({
       connected,
       sampleRateHz,
       activeSlotIdx,
+      slotNames,
       abBypass,
+      linkedStereo,
       preampDb,
       leftBands,
       rightBands,
@@ -911,8 +912,8 @@ export function useAscendanceDevice({ onClearSelection, enableDebugSuite = false
       harmonics,
       dspPro,
       mixer,
-      debug: debugState,
-    };
+      debugState,
+    });
     downloadTextFile(
       `ascendance-debug-report-${Date.now()}.json`,
       JSON.stringify(bundle, null, 2),
@@ -927,10 +928,12 @@ export function useAscendanceDevice({ onClearSelection, enableDebugSuite = false
     dynamics,
     harmonics,
     leftBands,
+    linkedStereo,
     mixer,
     preampDb,
     rightBands,
     sampleRateHz,
+    slotNames,
   ]);
 
   return {

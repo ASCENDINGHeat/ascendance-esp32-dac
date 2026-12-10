@@ -14,11 +14,15 @@ import com.ascendance.dac.model.OledViewMode
 import com.ascendance.dac.model.PeqBand
 import com.ascendance.dac.model.PeqChannel
 import com.ascendance.dac.ui.DacUiState
+import com.ascendance.dac.ui.DebugReportFormatter
+import com.ascendance.dac.ui.DebugReportJson
+import com.ascendance.dac.ui.DebugSuiteState
 import com.ascendance.dac.ui.HidStateReducer
 import com.ascendance.dac.ui.PresetImportExportUseCase
 import com.ascendance.dac.ui.theme.AppThemeMode
 import com.ascendance.dac.usb.HidIncomingMessage
 import com.ascendance.dac.usb.PeqPacketCodec
+import kotlinx.serialization.json.Json
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -755,5 +759,58 @@ class PeqPacketCodecTest {
         fBb.put(3, PeqPacketCodec.BAND_IDX_DEBUG_SUB.toByte())
         fBb.put(4, 0x99.toByte())
         assertNull(PeqPacketCodec.parseReport(futureRaw))
+    }
+
+    @Test
+    fun buildsDebugReportJsonWithCurrentParameters() {
+        val state = DacUiState(
+            activePresetSlot = 2,
+            slotNames = List(8) { if (it == 2) "SubBass" else "Slot ${it + 1}" },
+            sampleRateHz = 48000,
+            preampDb = -4.5f,
+            abBypass = false,
+            linkedStereo = true,
+            leftBands = listOf(PeqBand(FilterType.LOW_SHELF.code, 80, 4.5f, 0.71f)),
+            rightBands = listOf(PeqBand(FilterType.LOW_SHELF.code, 80, 4.5f, 0.71f)),
+            harmonics = HarmonicsConfig(
+                bassEnabled = true,
+                bassAmountPct = 40,
+                bassFreqHz = 85,
+                exciterEnabled = true,
+                exciterMode = ExciterMode.TAPE.code,
+                exciterAmountPct = 30,
+                exciterFreqHz = 3500
+            ),
+            dspPro = DspProConfig(
+                tpdfDitherEnabled = true,
+                subsonicFilterEnabled = true,
+                dynamicBassEnabled = true,
+                dynamicBassAmountPct = 50,
+                outputTrimLevel = 1
+            ),
+            mixer = MixerConfig(mode = MixerMode.CROSSFEED.code, crossfeedLevel = 2)
+        )
+        val dbg = DebugSuiteState(
+            fwDebugSupported = true,
+            fwLogs = "I (1200) DEBUG_SUITE: \"ok\"\nLine 2"
+        )
+
+        val rawJson = DebugReportFormatter.buildJson(state, dbg)
+        val parsed = Json.decodeFromString<DebugReportJson>(rawJson)
+
+        assertEquals("ASCENDANCE Android Debug Suite", parsed.client)
+        assertEquals(2, parsed.activeSlot)
+        assertEquals(48000, parsed.sampleRateHz)
+        assertTrue(parsed.parameters.slotName.contains("SubBass"))
+        assertEquals(-4.5f, parsed.parameters.preampDb, 0.01f)
+        assertEquals(1, parsed.parameters.leftBands.size)
+        assertEquals(80, parsed.parameters.leftBands[0].freq)
+        assertEquals("Low Shelf", parsed.parameters.leftBands[0].typeLabel)
+        assertTrue(parsed.parameters.harmonics.exciterEnabled)
+        assertEquals("Tape", parsed.parameters.harmonics.exciterModeLabel)
+        assertTrue(parsed.parameters.dspPro.dynamicBassEnabled)
+        assertEquals(1, parsed.parameters.dspPro.outputTrimLevel)
+        assertEquals("Headphone Crossfeed (BS2B)", parsed.parameters.mixer.modeLabel)
+        assertEquals("I (1200) DEBUG_SUITE: \"ok\"\nLine 2", parsed.fwLogs)
     }
 }

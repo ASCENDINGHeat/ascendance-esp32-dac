@@ -20,6 +20,7 @@
 #include "soc/rtc_cntl_reg.h"
 #include "tusb.h"
 #include "audio_i2s.h"
+#include "dsp_peq.h"
 
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
@@ -64,6 +65,7 @@ static _Atomic bool     s_telem_oneshot  = false;
 
 static _Atomic bool     s_log_enabled    = false;
 static _Atomic bool     s_log_flush_req  = false;
+static _Atomic bool     s_log_snap_req   = false;
 static _Atomic uint8_t  s_log_seq        = 0;
 
 static _Atomic bool     s_reboot_pending = false;
@@ -317,6 +319,85 @@ static bool send_debug_log_chunk(void)
     return tud_hid_n_report(0, 0, raw, sizeof(raw));
 }
 
+static void debug_log_dsp_snapshot(void)
+{
+    static peq_profile_t s_prof_l;
+    static peq_profile_t s_prof_r;
+    static char s_bands_buf[192];
+
+    char slot_name[PEQ_SLOT_NAME_MAX] = {0};
+    peq_preset_id_t slot = peq_dsp_get_current_preset(slot_name);
+    bool linked = peq_dsp_is_linked_stereo();
+    bool bypass = peq_dsp_get_ab_bypass();
+
+    memset(&s_prof_l, 0, sizeof(s_prof_l));
+    memset(&s_prof_r, 0, sizeof(s_prof_r));
+    (void)peq_dsp_get_profile_ch(slot, PEQ_CH_LEFT, &s_prof_l);
+    if (!linked) {
+        (void)peq_dsp_get_profile_ch(slot, PEQ_CH_RIGHT, &s_prof_r);
+    }
+
+    peq_dynamics_cfg_t dyn;
+    peq_harmonics_cfg_t harm;
+    peq_dsp_pro_cfg_t pro;
+    peq_mixer_config_t mix;
+    peq_dsp_get_dynamics_cfg(&dyn);
+    peq_dsp_get_harmonics_cfg(&harm);
+    peq_dsp_get_pro_cfg(&pro);
+    (void)peq_dsp_get_mixer(&mix);
+
+    static const char *k_ft_short[] = { "BYP", "PK", "LS", "HS", "HP", "LP", "NT", "BP" };
+    static const char *k_exc_name[] = { "Tube", "Tape", "Air" };
+
+    int pos = 0;
+    int sub120_cnt = 0;
+    int active_cnt = 0;
+    s_bands_buf[0] = '\0';
+    int n_l = (s_prof_l.num_bands > PEQ_MAX_BANDS) ? PEQ_MAX_BANDS : (int)s_prof_l.num_bands;
+    for (int i = 0; i < n_l; i++) {
+        const peq_band_param_t *b = &s_prof_l.bands[i];
+        if (!b->enabled || b->type == PEQ_FILTER_BYPASS) continue;
+        active_cnt++;
+        if (b->freq_hz < 120.0f) sub120_cnt++;
+        const char *ft = ((unsigned)b->type < 8U) ? k_ft_short[b->type] : "?";
+        int rem = (int)sizeof(s_bands_buf) - pos;
+        if (rem > 16) {
+            int w = snprintf(&s_bands_buf[pos], (size_t)rem, "%sB%d:%s@%.0fHz%+.1fdB/Q%.2f",
+                             (pos > 0) ? " " : "", i + 1, ft,
+                             (double)b->freq_hz, (double)b->gain_db, (double)b->q_factor);
+            if (w > 0) pos += (w < rem) ? w : (rem - 1);
+        }
+    }
+
+    const char *exc_str = ((unsigned)harm.exciter_mode < 3U) ? k_exc_name[harm.exciter_mode] : "?";
+    if (!linked) {
+        int r_active = 0, r_sub120 = 0;
+        int n_r = (s_prof_r.num_bands > PEQ_MAX_BANDS) ? PEQ_MAX_BANDS : (int)s_prof_r.num_bands;
+        for (int i = 0; i < n_r; i++) {
+            const peq_band_param_t *b = &s_prof_r.bands[i];
+            if (!b->enabled || b->type == PEQ_FILTER_BYPASS) continue;
+            r_active++;
+            if (b->freq_hz < 120.0f) r_sub120++;
+        }
+        ESP_LOGI(TAG, "DSP Snapshot: slot=%d('%s') bypass=%d linked=0 preamp=%.1fdB L=%d(sub120=%d) R=%d(sub120=%d) [%s]",
+                 (int)slot, slot_name, bypass ? 1 : 0, (double)s_prof_l.preamp_gain_db,
+                 active_cnt, sub120_cnt, r_active, r_sub120, (pos > 0) ? s_bands_buf : "flat");
+    } else {
+        ESP_LOGI(TAG, "DSP Snapshot: slot=%d('%s') bypass=%d linked=1 preamp=%.1fdB bands=%d(sub120=%d) [%s]",
+                 (int)slot, slot_name, bypass ? 1 : 0, (double)s_prof_l.preamp_gain_db,
+                 active_cnt, sub120_cnt, (pos > 0) ? s_bands_buf : "flat");
+    }
+    ESP_LOGI(TAG, "DSP Modules: lim=%d loud=%d autoPre=%d(%.1fdB) fir=%d(%u/%u) bass=%d(%u%%@%uHz) exc=%d(%s,%u%%@%uHz) pro(dith=%d sub=%d dynB=%d/%u%% trim=%u) mix(m=%d bal=%d w=%u%% cf=%u)",
+             dyn.limiter_enabled ? 1 : 0, (int)dyn.loudness_mode,
+             dyn.auto_preamp_enabled ? 1 : 0, (double)dyn.auto_preamp_db,
+             dyn.fir_enabled ? 1 : 0, (unsigned)dyn.fir_taps_l, (unsigned)dyn.fir_taps_r,
+             harm.bass_enabled ? 1 : 0, (unsigned)harm.bass_amount_pct, (unsigned)harm.bass_freq_hz,
+             harm.exciter_enabled ? 1 : 0, exc_str, (unsigned)harm.exciter_amount_pct, (unsigned)harm.exciter_freq_hz,
+             pro.tpdf_dither_enabled ? 1 : 0, pro.subsonic_filter_enabled ? 1 : 0,
+             pro.dynamic_bass_enabled ? 1 : 0, (unsigned)pro.dynamic_bass_amount_pct, (unsigned)pro.output_trim_level,
+             (int)mix.mode, (int)mix.balance, (unsigned)mix.width_pct, (unsigned)mix.crossfeed_level);
+}
+
 // =============================================================================
 // Core 0 Background Debug HID Task
 // =============================================================================
@@ -360,6 +441,10 @@ static void debug_hid_task(void *arg)
                     last_telem_us = now_us;
                 }
             }
+        }
+
+        if (atomic_exchange_explicit(&s_log_snap_req, false, memory_order_acq_rel)) {
+            debug_log_dsp_snapshot();
         }
 
         bool do_flush = atomic_exchange_explicit(&s_log_flush_req, false, memory_order_acq_rel);
@@ -474,6 +559,9 @@ void debug_suite_handle_hid_packet(const webhid_peq_packet_t *pkt)
         atomic_store_explicit(&s_log_enabled, en, memory_order_release);
         if (flush) {
             atomic_store_explicit(&s_log_flush_req, true, memory_order_release);
+        }
+        if (en || flush) {
+            atomic_store_explicit(&s_log_snap_req, true, memory_order_release);
         }
         (void)send_debug_probe_resp(WEBHID_CMD_DEBUG_LOG_CTRL);
         break;

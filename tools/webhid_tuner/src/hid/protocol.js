@@ -566,3 +566,52 @@ export function decodeInputReport(dataView) {
     sampleRateHz: dataView.getUint32(22, true),
   };
 }
+
+export function buildDebugReportBundle({
+  connected = false,
+  sampleRateHz = 48000,
+  activeSlotIdx = 0,
+  slotNames = [],
+  abBypass = false,
+  linkedStereo = true,
+  preampDb = 0.0,
+  leftBands = [],
+  rightBands = [],
+  dynamics = DEFAULT_DYNAMICS,
+  harmonics = DEFAULT_HARMONICS,
+  dspPro = DEFAULT_DSP_PRO,
+  mixer = DEFAULT_MIXER,
+  debugState = {},
+  exportedAt = new Date().toISOString(),
+} = {}) {
+  const slotName = formatSlotOptionLabel(activeSlotIdx, slotNames[activeSlotIdx]);
+  const excMode = clamp(Math.round(Number(harmonics?.exciterMode) || 0), 0, EXCITER_MODES.length - 1);
+  return {
+    exportedAt,
+    client: 'ASCENDANCE WebHID Debug Suite',
+    connected: Boolean(connected),
+    sampleRateHz,
+    activeSlot: activeSlotIdx,
+    fwDebugSupported: Boolean(debugState?.fwDebugSupported),
+    probe: debugState?.probe || null,
+    telemetry: debugState?.telemetry || null,
+    parameters: {
+      slotName,
+      abBypass: Boolean(abBypass),
+      linkedStereo: Boolean(linkedStereo),
+      preampDb,
+      leftBands,
+      rightBands,
+      dynamics,
+      harmonics: {
+        ...harmonics,
+        exciterModeLabel: EXCITER_MODES[excMode] || 'Tube Warmth',
+      },
+      dspPro,
+      mixer,
+    },
+    fwLogs: debugState?.fwLogs || '',
+    hidTrace: debugState?.hidTrace || [],
+  };
+}
+

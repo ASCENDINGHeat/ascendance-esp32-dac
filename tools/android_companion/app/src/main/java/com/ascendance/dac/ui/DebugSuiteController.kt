@@ -3,12 +3,19 @@ package com.ascendance.dac.ui
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
+import com.ascendance.dac.model.DspDefaults
+import com.ascendance.dac.model.DspProConfig
+import com.ascendance.dac.model.DynamicsConfig
+import com.ascendance.dac.model.PeqBand
 import com.ascendance.dac.usb.HidIncomingMessage
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import kotlin.math.PI
 import kotlin.math.exp
 import kotlin.math.ln
@@ -31,6 +38,174 @@ data class DebugSuiteState(
     val toneMode: Int = 0,          // 0=off, 1=sine, 2=sweep
     val toneSource: String = "client"
 )
+
+@Serializable
+data class DebugReportProbe(
+    val proto: String,
+    val sha: String,
+    val ver: String,
+    val bootCount: Int,
+    val resetReason: Int,
+    val crash: Boolean,
+    val uptimeSec: Long
+)
+
+@Serializable
+data class DebugReportTelemetry(
+    val cpuPct: Float,
+    val avgUs: Int,
+    val peakUs: Int,
+    val budgetUs: Int,
+    val underruns: Long,
+    val clips: Long,
+    val limiter: Long,
+    val freeHeap: Long,
+    val hwmC1: Int,
+    val hwmC0: Int
+)
+
+@Serializable
+data class DebugReportBand(
+    val type: Int,
+    val typeLabel: String,
+    val freq: Int,
+    val gain: Float,
+    val q: Float
+)
+
+@Serializable
+data class DebugReportHarmonics(
+    val bassEnabled: Boolean,
+    val bassAmountPct: Int,
+    val bassFreqHz: Int,
+    val exciterEnabled: Boolean,
+    val exciterMode: Int,
+    val exciterModeLabel: String,
+    val exciterAmountPct: Int,
+    val exciterFreqHz: Int
+)
+
+@Serializable
+data class DebugReportMixer(
+    val mode: Int,
+    val modeLabel: String,
+    val balance: Int,
+    val widthPct: Int,
+    val crossfeedLevel: Int,
+    val customMatrix: List<Float>
+)
+
+@Serializable
+data class DebugReportParameters(
+    val slotName: String,
+    val abBypass: Boolean,
+    val linkedStereo: Boolean,
+    val preampDb: Float,
+    val leftBands: List<DebugReportBand>,
+    val rightBands: List<DebugReportBand>,
+    val dynamics: DynamicsConfig,
+    val harmonics: DebugReportHarmonics,
+    val dspPro: DspProConfig,
+    val mixer: DebugReportMixer
+)
+
+@Serializable
+data class DebugReportJson(
+    val client: String = "ASCENDANCE Android Debug Suite",
+    val connected: Boolean,
+    val sampleRateHz: Int,
+    val activeSlot: Int,
+    val fwDebugSupported: Boolean,
+    val probe: DebugReportProbe? = null,
+    val telemetry: DebugReportTelemetry? = null,
+    val parameters: DebugReportParameters,
+    val fwLogs: String
+)
+
+object DebugReportFormatter {
+    private val json = Json {
+        prettyPrint = true
+        encodeDefaults = true
+    }
+
+    private fun PeqBand.toReportBand(): DebugReportBand = DebugReportBand(
+        type = type,
+        typeLabel = filterType.label,
+        freq = freq,
+        gain = gain,
+        q = q
+    )
+
+    fun buildJson(st: DacUiState, dbg: DebugSuiteState): String {
+        val p = dbg.probe
+        val t = dbg.telemetry
+        val slotName = DspDefaults.formatSlotLabel(
+            st.activePresetSlot,
+            st.slotNames.getOrNull(st.activePresetSlot)
+        )
+        val report = DebugReportJson(
+            connected = st.usbInfo.connected,
+            sampleRateHz = st.sampleRateHz,
+            activeSlot = st.activePresetSlot,
+            fwDebugSupported = dbg.fwDebugSupported,
+            probe = p?.let {
+                DebugReportProbe(
+                    proto = "${it.protoMajor}.${it.protoMinor}",
+                    sha = it.fwGitSha,
+                    ver = it.fwVersion,
+                    bootCount = it.bootCount,
+                    resetReason = it.resetReason,
+                    crash = it.crashDetected,
+                    uptimeSec = it.uptimeSec
+                )
+            },
+            telemetry = t?.let {
+                DebugReportTelemetry(
+                    cpuPct = it.cpuLoadPct,
+                    avgUs = it.avgBlockUs,
+                    peakUs = it.peakBlockUs,
+                    budgetUs = it.budgetUs,
+                    underruns = it.underrunCount,
+                    clips = it.clipCount,
+                    limiter = it.limiterCount,
+                    freeHeap = it.freeHeapBytes,
+                    hwmC1 = it.core1StackHwm,
+                    hwmC0 = it.core0StackHwm
+                )
+            },
+            parameters = DebugReportParameters(
+                slotName = slotName,
+                abBypass = st.abBypass,
+                linkedStereo = st.linkedStereo,
+                preampDb = st.preampDb,
+                leftBands = st.leftBands.map { it.toReportBand() },
+                rightBands = st.rightBands.map { it.toReportBand() },
+                dynamics = st.dynamics,
+                harmonics = DebugReportHarmonics(
+                    bassEnabled = st.harmonics.bassEnabled,
+                    bassAmountPct = st.harmonics.bassAmountPct,
+                    bassFreqHz = st.harmonics.bassFreqHz,
+                    exciterEnabled = st.harmonics.exciterEnabled,
+                    exciterMode = st.harmonics.exciterMode,
+                    exciterModeLabel = st.harmonics.exciterModeEnum.label,
+                    exciterAmountPct = st.harmonics.exciterAmountPct,
+                    exciterFreqHz = st.harmonics.exciterFreqHz
+                ),
+                dspPro = st.dspPro,
+                mixer = DebugReportMixer(
+                    mode = st.mixer.mode,
+                    modeLabel = st.mixer.mixerMode.label,
+                    balance = st.mixer.balance,
+                    widthPct = st.mixer.widthPct,
+                    crossfeedLevel = st.mixer.crossfeedLevel,
+                    customMatrix = st.mixer.customMatrix
+                )
+            ),
+            fwLogs = dbg.fwLogs
+        )
+        return json.encodeToString(report)
+    }
+}
 
 /**
  * Android AudioTrack fallback test-tone / log-sweep generator used when the

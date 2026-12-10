@@ -368,4 +368,17 @@ When diagnosing runtime errors from serial console logs (`idf.py monitor`), auto
 | Complete audio silence but serial logs show streaming | PCM5102A hardware configuration pins floating | Verify `SCK -> GND` (PLL mode), `XMT -> 3.3V` or `GPIO 7 HIGH` (unmute), `FMT -> GND` (Philips format). |
 | PEQ slider dragging causes clicks or flash wear | Committing to NVS on every slider move / no crossfade | Ensure live tuning updates volatile SRAM only; use 15ms crossfade and explicit "Save to Preset" with Delta check. |
 
+---
+
+## 16. UART-Less Diagnostics: Opt-In HID Debug Suite & Report Bundle
+
+When the USB-UART bridge (`CH343P` / `CH340`) is unavailable, build with `sdkconfig.debug` (`CONFIG_ASCENDANCE_DEBUG_SUITE=y`) and connect using the Debug Android APK (`ASCENDANCE Debug`) or WebHID (`VITE_DEBUG_SUITE=1`). All diagnostic traffic shares the existing HID endpoint (`EP 0x02`/`0x82`) without adding USB CDC.
+
+* **Live DSP Parameter Snapshot in `fwLogs`:** Enabling or flushing firmware logs (`0x73`) triggers `debug_log_dsp_snapshot()` on Core 0, emitting two `DEBUG_SUITE` log lines (`DSP Snapshot` and `DSP Modules`) summarizing the active slot, A/B bypass, Dual-Mono mode, preamp, active PEQ bands (including `< 120 Hz` band count), Dynamics/FIR, Harmonics (Bass Enhancer & Exciter mode/amount/freq), DSP Pro, and Mixer state.
+* **Unified Diagnostic JSON Report:** Exporting a report from Android (`DebugReportFormatter.buildJson()`) or WebHID (`buildDebugReportBundle()`) produces a JSON bundle with:
+  * `probe`: firmware version, ELF SHA, boot count, reset reason, crash flag, and uptime.
+  * `telemetry`: Core 1 `cpuPct`, `avgUs`, `peakUs`, `budgetUs`, `underruns`, `clips`, `limiter`, `freeHeap`, and `hwmC1` / `hwmC0` stack headroom.
+  * `parameters`: complete live DSP state (`slotName`, `abBypass`, `linkedStereo`, `preampDb`, `leftBands`, `rightBands`, `dynamics`, `harmonics` with `exciterModeLabel`, `dspPro`, `mixer`).
+  * `fwLogs`: captured `ESP_LOG` ring buffer including `DSP Snapshot` lines.
+
 

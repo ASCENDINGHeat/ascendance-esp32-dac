@@ -35,6 +35,7 @@ import {
   SUB_DEBUG,
   SUB_MIXER,
   WEBHID_MAGIC_16,
+  buildDebugReportBundle,
   decodeInputReport,
   encodeAbBypass,
   encodeDebugBootloader,
@@ -675,5 +676,44 @@ describe('WebHID Tuner DSP, Protocol & Parsers', () => {
     fdv.setUint8(3, SUB_DEBUG);
     fdv.setUint8(4, 0x99);
     expect(decodeInputReport(fdv)).toBeNull();
+  });
+
+  it('builds unified Debug Suite JSON bundle including current DSP parameters', () => {
+    const bundle = buildDebugReportBundle({
+      connected: true,
+      sampleRateHz: 48000,
+      activeSlotIdx: 1,
+      slotNames: ['Flat', 'BassLab'],
+      abBypass: false,
+      linkedStereo: true,
+      preampDb: -4.5,
+      leftBands: [{ type: 2, freq: 80, gain: 4.5, q: 0.71 }],
+      rightBands: [{ type: 2, freq: 80, gain: 4.5, q: 0.71 }],
+      harmonics: {
+        bassEnabled: true,
+        bassAmount: 40,
+        bassFreq: 85,
+        exciterEnabled: true,
+        exciterMode: 1,
+        exciterAmount: 30,
+        exciterFreq: 3500,
+      },
+      debugState: {
+        fwDebugSupported: true,
+        fwLogs: 'I (100) DEBUG_SUITE: ok\n',
+        telemetry: { cpuLoadPct: 72.0, avgBlockUs: 720, budgetUs: 1000 },
+      },
+      exportedAt: '2026-12-10T00:00:00.000Z',
+    });
+
+    expect(bundle.client).toBe('ASCENDANCE WebHID Debug Suite');
+    expect(bundle.activeSlot).toBe(1);
+    expect(bundle.parameters.slotName).toContain('BassLab');
+    expect(bundle.parameters.preampDb).toBe(-4.5);
+    expect(bundle.parameters.linkedStereo).toBe(true);
+    expect(bundle.parameters.leftBands).toHaveLength(1);
+    expect(bundle.parameters.leftBands[0].freq).toBe(80);
+    expect(bundle.parameters.harmonics.exciterModeLabel).toBe('Tape');
+    expect(bundle.fwLogs).toContain('DEBUG_SUITE');
   });
 });
