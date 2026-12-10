@@ -32,3 +32,7 @@ CONFIG_PM_ENABLE=y
 
 # Generous main task stack for NVS v3 + DSP + USB initialization
 CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192
+
+# Compiler performance optimization (-O2) and 240 MHz CPU clock for Core 1 real-time DSP
+CONFIG_COMPILER_OPTIMIZATION_PERF=y
+CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y

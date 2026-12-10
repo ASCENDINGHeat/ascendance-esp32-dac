@@ -11,8 +11,8 @@ static peq_fir_nvs_t        s_nvs_fir_buf;
 static peq_fir_nvs_t        s_nvs_fir_existing;
 static peq_harm_nvs_v1_t    s_nvs_harm_buf;
 static peq_harm_nvs_v1_t    s_nvs_harm_existing;
-static peq_dsp_pro_nvs_v1_t s_nvs_pro_buf;
-static peq_dsp_pro_nvs_v1_t s_nvs_pro_existing;
+static peq_dsp_pro_nvs_v2_t s_nvs_pro_buf;
+static peq_dsp_pro_nvs_v2_t s_nvs_pro_existing;
 static peq_nvs_v2_t         s_nvs_v2_buf;
 static peq_profile_t        s_nvs_v1_buf;
 
@@ -315,6 +315,8 @@ void setup_default_dsp_pro(peq_dsp_pro_cfg_t *cfg)
     cfg->dynamic_bass_enabled = false;
     cfg->dynamic_bass_amount_pct = 40;
     cfg->output_trim_level = 0;
+    cfg->tone_bass_db_x10 = 0;
+    cfg->tone_treble_db_x10 = 0;
 }
 
 esp_err_t save_dsp_pro_nvs_internal(void)
@@ -322,7 +324,7 @@ esp_err_t save_dsp_pro_nvs_internal(void)
     nvs_io_lock();
     memset(&s_nvs_pro_buf, 0, sizeof(s_nvs_pro_buf));
     s_nvs_pro_buf.magic = PEQ_DSP_PRO_MAGIC_V1;
-    s_nvs_pro_buf.version = PEQ_DSP_PRO_VERSION_V1;
+    s_nvs_pro_buf.version = PEQ_DSP_PRO_VERSION_V2;
 
     taskENTER_CRITICAL(&s_peq_lock);
     peq_dsp_pro_cfg_t snap = s_dsp_pro_cfg;
@@ -330,13 +332,20 @@ esp_err_t save_dsp_pro_nvs_internal(void)
 
     if (snap.dynamic_bass_amount_pct > 100) snap.dynamic_bass_amount_pct = 100;
     if (snap.output_trim_level > 3) snap.output_trim_level = 3;
+    if (snap.tone_bass_db_x10 < -60) snap.tone_bass_db_x10 = -60;
+    if (snap.tone_bass_db_x10 > 60) snap.tone_bass_db_x10 = 60;
+    if (snap.tone_treble_db_x10 < -60) snap.tone_treble_db_x10 = -60;
+    if (snap.tone_treble_db_x10 > 60) snap.tone_treble_db_x10 = 60;
+
     s_nvs_pro_buf.flags = (snap.tpdf_dither_enabled ? 0x01U : 0U) |
                           (snap.subsonic_filter_enabled ? 0x02U : 0U) |
                           (snap.vol_taper_log_enabled ? 0x04U : 0U) |
                           (snap.dynamic_bass_enabled ? 0x08U : 0U) |
                           ((snap.output_trim_level & 0x03U) << 5);
     s_nvs_pro_buf.dynamic_bass_amount_pct = snap.dynamic_bass_amount_pct;
-    s_nvs_pro_buf.crc32 = calc_crc32((const uint8_t *)&s_nvs_pro_buf, offsetof(peq_dsp_pro_nvs_v1_t, crc32));
+    s_nvs_pro_buf.tone_bass_db_x10 = snap.tone_bass_db_x10;
+    s_nvs_pro_buf.tone_treble_db_x10 = snap.tone_treble_db_x10;
+    s_nvs_pro_buf.crc32 = calc_crc32((const uint8_t *)&s_nvs_pro_buf, offsetof(peq_dsp_pro_nvs_v2_t, crc32));
 
     nvs_handle_t nvs_h;
     esp_err_t err = nvs_open(NVS_NAMESPACE, NVS_READWRITE, &nvs_h);
@@ -345,20 +354,23 @@ esp_err_t save_dsp_pro_nvs_internal(void)
         return err;
     }
 
-    size_t sz = sizeof(peq_dsp_pro_nvs_v1_t);
+    size_t sz = sizeof(peq_dsp_pro_nvs_v2_t);
     bool needs_write = true;
     if (nvs_get_blob(nvs_h, NVS_KEY_DSP_PRO_V1, &s_nvs_pro_existing, &sz) == ESP_OK &&
-        sz == sizeof(peq_dsp_pro_nvs_v1_t) &&
-        memcmp(&s_nvs_pro_existing, &s_nvs_pro_buf, sizeof(peq_dsp_pro_nvs_v1_t)) == 0) {
+        sz == sizeof(peq_dsp_pro_nvs_v2_t) &&
+        memcmp(&s_nvs_pro_existing, &s_nvs_pro_buf, sizeof(peq_dsp_pro_nvs_v2_t)) == 0) {
         needs_write = false;
     }
 
     if (needs_write) {
-        err = nvs_set_blob(nvs_h, NVS_KEY_DSP_PRO_V1, &s_nvs_pro_buf, sizeof(peq_dsp_pro_nvs_v1_t));
+        err = nvs_set_blob(nvs_h, NVS_KEY_DSP_PRO_V1, &s_nvs_pro_buf, sizeof(peq_dsp_pro_nvs_v2_t));
         if (err == ESP_OK) {
             err = nvs_commit(nvs_h);
-            ESP_LOGI(TAG, "Committed NVS %s (flags=0x%02X, dyn_bass=%u%%)",
-                     NVS_KEY_DSP_PRO_V1, (unsigned)s_nvs_pro_buf.flags, (unsigned)s_nvs_pro_buf.dynamic_bass_amount_pct);
+            ESP_LOGI(TAG, "Committed NVS %s v2 (flags=0x%02X, dyn_bass=%u%%, toneB=%+.1fdB, toneT=%+.1fdB)",
+                     NVS_KEY_DSP_PRO_V1, (unsigned)s_nvs_pro_buf.flags,
+                     (unsigned)s_nvs_pro_buf.dynamic_bass_amount_pct,
+                     (double)s_nvs_pro_buf.tone_bass_db_x10 * 0.1,
+                     (double)s_nvs_pro_buf.tone_treble_db_x10 * 0.1);
         }
     }
     nvs_close(nvs_h);
@@ -483,20 +495,46 @@ void load_user_profile_nvs(void)
         s_harm_cfg = loaded_harm;
     }
 
-    /* 3c. Load v0.5.0 DSP Pro configuration (dsp_pro_v1) */
-    size_t req_pro = sizeof(peq_dsp_pro_nvs_v1_t);
-    if (nvs_get_blob(nvs_h, NVS_KEY_DSP_PRO_V1, &s_nvs_pro_buf, &req_pro) == ESP_OK &&
-        req_pro == sizeof(peq_dsp_pro_nvs_v1_t) &&
-        s_nvs_pro_buf.magic == PEQ_DSP_PRO_MAGIC_V1 &&
-        s_nvs_pro_buf.version == PEQ_DSP_PRO_VERSION_V1 &&
-        calc_crc32((const uint8_t *)&s_nvs_pro_buf, offsetof(peq_dsp_pro_nvs_v1_t, crc32)) == s_nvs_pro_buf.crc32) {
-        s_dsp_pro_cfg.tpdf_dither_enabled = (s_nvs_pro_buf.flags & 0x01U) != 0U;
-        s_dsp_pro_cfg.subsonic_filter_enabled = (s_nvs_pro_buf.flags & 0x02U) != 0U;
-        s_dsp_pro_cfg.vol_taper_log_enabled = (s_nvs_pro_buf.flags & 0x04U) != 0U;
-        s_dsp_pro_cfg.dynamic_bass_enabled = (s_nvs_pro_buf.flags & 0x08U) != 0U;
-        s_dsp_pro_cfg.dynamic_bass_amount_pct = (s_nvs_pro_buf.dynamic_bass_amount_pct <= 100U)
-                                                ? s_nvs_pro_buf.dynamic_bass_amount_pct : 100U;
-        s_dsp_pro_cfg.output_trim_level = (s_nvs_pro_buf.flags >> 5) & 0x03U;
+    /* 3c. Load v0.5.0+ / v0.6.0 DSP Pro + Tone Control configuration (dsp_pro_v1, v1->v2 safe migration) */
+    size_t req_pro = sizeof(peq_dsp_pro_nvs_v2_t);
+    if (nvs_get_blob(nvs_h, NVS_KEY_DSP_PRO_V1, &s_nvs_pro_buf, &req_pro) == ESP_OK) {
+        if (req_pro == sizeof(peq_dsp_pro_nvs_v2_t) &&
+            s_nvs_pro_buf.magic == PEQ_DSP_PRO_MAGIC_V1 &&
+            s_nvs_pro_buf.version == PEQ_DSP_PRO_VERSION_V2 &&
+            calc_crc32((const uint8_t *)&s_nvs_pro_buf, offsetof(peq_dsp_pro_nvs_v2_t, crc32)) == s_nvs_pro_buf.crc32) {
+            s_dsp_pro_cfg.tpdf_dither_enabled = (s_nvs_pro_buf.flags & 0x01U) != 0U;
+            s_dsp_pro_cfg.subsonic_filter_enabled = (s_nvs_pro_buf.flags & 0x02U) != 0U;
+            s_dsp_pro_cfg.vol_taper_log_enabled = (s_nvs_pro_buf.flags & 0x04U) != 0U;
+            s_dsp_pro_cfg.dynamic_bass_enabled = (s_nvs_pro_buf.flags & 0x08U) != 0U;
+            s_dsp_pro_cfg.dynamic_bass_amount_pct = (s_nvs_pro_buf.dynamic_bass_amount_pct <= 100U)
+                                                    ? s_nvs_pro_buf.dynamic_bass_amount_pct : 100U;
+            s_dsp_pro_cfg.output_trim_level = (s_nvs_pro_buf.flags >> 5) & 0x03U;
+            int8_t tb = s_nvs_pro_buf.tone_bass_db_x10;
+            int8_t tt = s_nvs_pro_buf.tone_treble_db_x10;
+            if (tb < -60) tb = -60;
+            if (tb > 60) tb = 60;
+            if (tt < -60) tt = -60;
+            if (tt > 60) tt = 60;
+            s_dsp_pro_cfg.tone_bass_db_x10 = tb;
+            s_dsp_pro_cfg.tone_treble_db_x10 = tt;
+        } else if (req_pro == sizeof(peq_dsp_pro_nvs_v1_t)) {
+            peq_dsp_pro_nvs_v1_t legacy_v1;
+            memcpy(&legacy_v1, &s_nvs_pro_buf, sizeof(legacy_v1));
+            if (legacy_v1.magic == PEQ_DSP_PRO_MAGIC_V1 &&
+                legacy_v1.version == PEQ_DSP_PRO_VERSION_V1 &&
+                calc_crc32((const uint8_t *)&legacy_v1, offsetof(peq_dsp_pro_nvs_v1_t, crc32)) == legacy_v1.crc32) {
+                s_dsp_pro_cfg.tpdf_dither_enabled = (legacy_v1.flags & 0x01U) != 0U;
+                s_dsp_pro_cfg.subsonic_filter_enabled = (legacy_v1.flags & 0x02U) != 0U;
+                s_dsp_pro_cfg.vol_taper_log_enabled = (legacy_v1.flags & 0x04U) != 0U;
+                s_dsp_pro_cfg.dynamic_bass_enabled = (legacy_v1.flags & 0x08U) != 0U;
+                s_dsp_pro_cfg.dynamic_bass_amount_pct = (legacy_v1.dynamic_bass_amount_pct <= 100U)
+                                                        ? legacy_v1.dynamic_bass_amount_pct : 100U;
+                s_dsp_pro_cfg.output_trim_level = (legacy_v1.flags >> 5) & 0x03U;
+                s_dsp_pro_cfg.tone_bass_db_x10 = 0;
+                s_dsp_pro_cfg.tone_treble_db_x10 = 0;
+                ESP_LOGI(TAG, "Migrated v0.5.x %s v1 -> v2 (Tone Control initialized to 0.0 dB)", NVS_KEY_DSP_PRO_V1);
+            }
+        }
     }
 
     /* 4. Migrate legacy v0.1.0 NVS v2 / v1 into Slot 0 if NVS v3 absent */

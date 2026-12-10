@@ -10,6 +10,7 @@ portMUX_TYPE s_peq_lock = portMUX_INITIALIZER_UNLOCKED;
 static SemaphoreHandle_t s_stage_mutex = NULL;
 static biquad_state_t    s_stage_bq_l[PEQ_MAX_BANDS];
 static biquad_state_t    s_stage_bq_r[PEQ_MAX_BANDS];
+static biquad_state_t    s_stage_tone[2];
 static biquad_state_t    s_stage_loud[2];
 static harm_rt_t         s_stage_harm;
 
@@ -69,11 +70,13 @@ bool     s_pending_fir_coeffs_update = false;
 /* Staged pending updates (written on Core 0 under s_peq_lock, consumed by Core 1) */
 static biquad_state_t s_pending_biquads_l[PEQ_MAX_BANDS];
 static biquad_state_t s_pending_biquads_r[PEQ_MAX_BANDS];
+static biquad_state_t s_pending_tone_bq[2];     // [0]=LowShelf 100Hz, [1]=HighShelf 10kHz
 static biquad_state_t s_pending_loudness_bq[2]; // [0]=LowShelf 80Hz, [1]=HighShelf 10kHz
 static int s_pending_num_bands_l = PEQ_DEFAULT_NUM_BANDS;
 static int s_pending_num_bands_r = PEQ_DEFAULT_NUM_BANDS;
 static float s_pending_preamp_linear = 1.0f;
 static bool s_pending_is_flat = true;
+static bool s_pending_tone_active = false;
 static bool s_pending_loudness_active = false;
 static bool s_pending_reset_states = false;
 static bool s_pending_update = false;
@@ -99,6 +102,13 @@ static biquad_state_t s_active_biquads_l[PEQ_MAX_BANDS];
 static biquad_state_t s_active_biquads_r[PEQ_MAX_BANDS];
 static biquad_state_t s_target_biquads_l[PEQ_MAX_BANDS];
 static biquad_state_t s_target_biquads_r[PEQ_MAX_BANDS];
+
+static biquad_state_t s_active_tone_l[2];
+static biquad_state_t s_active_tone_r[2];
+static biquad_state_t s_target_tone_l[2];
+static biquad_state_t s_target_tone_r[2];
+static bool s_active_tone_en = false;
+static bool s_target_tone_en = false;
 
 static biquad_state_t s_active_loudness_l[2];
 static biquad_state_t s_active_loudness_r[2];
@@ -280,6 +290,7 @@ void stage_pending_from_active_ex(bool reset_states, bool stage_mixer, bool stag
         bool lim_en = s_limiter_enabled;
         bool auto_preamp_en = s_auto_preamp_enabled;
         peq_harmonics_cfg_t harm_snap = s_harm_cfg;
+        peq_dsp_pro_cfg_t pro_snap = s_dsp_pro_cfg;
         taskEXIT_CRITICAL(&s_peq_lock);
 
         float step = (sr > 0) ? (1.0f / (0.015f * (float)sr)) : 1.0f;
@@ -291,19 +302,24 @@ void stage_pending_from_active_ex(bool reset_states, bool stage_mixer, bool stag
         int local_nb_r = PEQ_DEFAULT_NUM_BANDS;
         bool local_flat_l = true;
         bool local_flat_r = true;
+        bool local_tone_en = false;
         bool local_loud_en = false;
 
         apply_profile_to_biquads(&prof_l, (float)sr, ab_bypass, s_stage_bq_l,
                                  &local_preamp_l, &local_nb_l, &local_flat_l);
         apply_profile_to_biquads(&prof_r, (float)sr, ab_bypass, s_stage_bq_r,
                                  &local_preamp_r, &local_nb_r, &local_flat_r);
+        compute_tone_biquads(pro_snap.tone_bass_db_x10, pro_snap.tone_treble_db_x10,
+                             (float)sr, ab_bypass, s_stage_tone, &local_tone_en);
         compute_loudness_biquads(loud_mode, vol_pct, (float)sr, ab_bypass,
                                  s_stage_loud, &local_loud_en);
 
         float computed_auto_db = 0.0f;
         if (auto_preamp_en) {
             computed_auto_db = compute_auto_preamp_db(s_stage_bq_l, local_nb_l, s_stage_bq_r, local_nb_r,
-                                                      s_stage_loud, local_loud_en, &harm_snap, ab_bypass, (float)sr);
+                                                      s_stage_tone, local_tone_en,
+                                                      s_stage_loud, local_loud_en,
+                                                      &harm_snap, &pro_snap, ab_bypass, (float)sr);
             float auto_lin = powf(10.0f, computed_auto_db / 20.0f);
             if (isfinite(auto_lin) && auto_lin < local_preamp_l) {
                 local_preamp_l = auto_lin;
@@ -328,11 +344,13 @@ void stage_pending_from_active_ex(bool reset_states, bool stage_mixer, bool stag
             s_pending_crossfade_step = step;
             memcpy(s_pending_biquads_l, s_stage_bq_l, sizeof(s_pending_biquads_l));
             memcpy(s_pending_biquads_r, s_stage_bq_r, sizeof(s_pending_biquads_r));
+            memcpy(s_pending_tone_bq, s_stage_tone, sizeof(s_pending_tone_bq));
             memcpy(s_pending_loudness_bq, s_stage_loud, sizeof(s_pending_loudness_bq));
             s_pending_num_bands_l = local_nb_l;
             s_pending_num_bands_r = local_nb_r;
             s_pending_preamp_linear = local_preamp_l;
-            s_pending_is_flat = local_flat_l && local_flat_r && !local_loud_en;
+            s_pending_is_flat = local_flat_l && local_flat_r && !local_tone_en && !local_loud_en;
+            s_pending_tone_active = local_tone_en;
             s_pending_loudness_active = local_loud_en;
             s_pending_limiter_enabled = lim_en;
             s_pending_reset_states = (s_pending_update && s_pending_reset_states) || reset_states;
@@ -464,10 +482,11 @@ esp_err_t peq_dsp_init(int sample_rate)
     float crossfade_step = 1.0f / (0.015f * (float)sample_rate);
     static biquad_state_t init_bq_l[PEQ_MAX_BANDS];
     static biquad_state_t init_bq_r[PEQ_MAX_BANDS];
+    static biquad_state_t init_tone[2];
     static biquad_state_t init_loud[2];
     float init_preamp_l = 1.0f, init_preamp_r = 1.0f;
     int init_nb_l = PEQ_DEFAULT_NUM_BANDS, init_nb_r = PEQ_DEFAULT_NUM_BANDS;
-    bool init_flat_l = true, init_flat_r = true, init_loud_en = false;
+    bool init_flat_l = true, init_flat_r = true, init_tone_en = false, init_loud_en = false;
 
     peq_profile_t *p_l = &s_slots[s_active_preset].left;
     peq_profile_t *p_r = s_slots[s_active_preset].linked_stereo ? p_l : &s_slots[s_active_preset].right;
@@ -476,13 +495,17 @@ esp_err_t peq_dsp_init(int sample_rate)
                              init_bq_l, &init_preamp_l, &init_nb_l, &init_flat_l);
     apply_profile_to_biquads(p_r, (float)sample_rate, false,
                              init_bq_r, &init_preamp_r, &init_nb_r, &init_flat_r);
+    compute_tone_biquads(s_dsp_pro_cfg.tone_bass_db_x10, s_dsp_pro_cfg.tone_treble_db_x10,
+                         (float)sample_rate, false, init_tone, &init_tone_en);
     compute_loudness_biquads(s_loudness_mode, s_volume_pct, (float)sample_rate, false,
                              init_loud, &init_loud_en);
 
     float init_auto_db = 0.0f;
     if (s_auto_preamp_enabled) {
         init_auto_db = compute_auto_preamp_db(init_bq_l, init_nb_l, init_bq_r, init_nb_r,
-                                              init_loud, init_loud_en, &s_harm_cfg, false, (float)sample_rate);
+                                              init_tone, init_tone_en,
+                                              init_loud, init_loud_en,
+                                              &s_harm_cfg, &s_dsp_pro_cfg, false, (float)sample_rate);
         float auto_lin = powf(10.0f, init_auto_db / 20.0f);
         if (isfinite(auto_lin) && auto_lin < init_preamp_l) {
             init_preamp_l = auto_lin;
@@ -520,6 +543,12 @@ esp_err_t peq_dsp_init(int sample_rate)
     memcpy(s_active_biquads_r, init_bq_r, sizeof(s_active_biquads_r));
     memcpy(s_target_biquads_l, init_bq_l, sizeof(s_target_biquads_l));
     memcpy(s_target_biquads_r, init_bq_r, sizeof(s_target_biquads_r));
+    memcpy(s_active_tone_l, init_tone, sizeof(s_active_tone_l));
+    memcpy(s_active_tone_r, init_tone, sizeof(s_active_tone_r));
+    memcpy(s_target_tone_l, init_tone, sizeof(s_target_tone_l));
+    memcpy(s_target_tone_r, init_tone, sizeof(s_target_tone_r));
+    s_active_tone_en = init_tone_en;
+    s_target_tone_en = init_tone_en;
     memcpy(s_active_loudness_l, init_loud, sizeof(s_active_loudness_l));
     memcpy(s_active_loudness_r, init_loud, sizeof(s_active_loudness_r));
     memcpy(s_target_loudness_l, init_loud, sizeof(s_target_loudness_l));
@@ -533,7 +562,7 @@ esp_err_t peq_dsp_init(int sample_rate)
     s_target_num_bands_r = init_nb_r;
     s_active_preamp_linear = init_preamp_l;
     s_target_preamp_linear = init_preamp_l;
-    s_active_is_flat = init_flat_l && init_flat_r && !init_loud_en;
+    s_active_is_flat = init_flat_l && init_flat_r && !init_tone_en && !init_loud_en;
     s_target_is_flat = s_active_is_flat;
     s_in_crossfade = false;
     s_crossfade_progress = 0.0f;
@@ -1041,8 +1070,22 @@ void peq_dsp_set_pro_cfg(const peq_dsp_pro_cfg_t *cfg)
     if (clamped.output_trim_level > 3U) {
         clamped.output_trim_level = 3U;
     }
+    if (clamped.tone_bass_db_x10 < -60) clamped.tone_bass_db_x10 = -60;
+    if (clamped.tone_bass_db_x10 > 60) clamped.tone_bass_db_x10 = 60;
+    if (clamped.tone_treble_db_x10 < -60) clamped.tone_treble_db_x10 = -60;
+    if (clamped.tone_treble_db_x10 > 60) clamped.tone_treble_db_x10 = 60;
+
+    bool need_stage = false;
     taskENTER_CRITICAL(&s_peq_lock);
+    bool tone_changed = (s_dsp_pro_cfg.tone_bass_db_x10 != clamped.tone_bass_db_x10 ||
+                         s_dsp_pro_cfg.tone_treble_db_x10 != clamped.tone_treble_db_x10);
+    bool dyn_bass_changed = (s_dsp_pro_cfg.dynamic_bass_enabled != clamped.dynamic_bass_enabled ||
+                             s_dsp_pro_cfg.dynamic_bass_amount_pct != clamped.dynamic_bass_amount_pct);
     s_dsp_pro_cfg = clamped;
+    if (tone_changed || (dyn_bass_changed && s_auto_preamp_enabled)) {
+        s_state_gen++;
+        need_stage = true;
+    }
     taskEXIT_CRITICAL(&s_peq_lock);
     atomic_store_explicit(&s_tpdf_dither_rt_en, clamped.tpdf_dither_enabled, memory_order_release);
     atomic_store_explicit(&s_subsonic_rt_en, clamped.subsonic_filter_enabled, memory_order_release);
@@ -1050,6 +1093,9 @@ void peq_dsp_set_pro_cfg(const peq_dsp_pro_cfg_t *cfg)
     atomic_store_explicit(&s_dynbass_rt_amt, clamped.dynamic_bass_amount_pct, memory_order_release);
     atomic_store_explicit(&s_output_trim_rt, clamped.output_trim_level, memory_order_release);
     audio_pipeline_set_log_volume_taper(clamped.vol_taper_log_enabled);
+    if (need_stage) {
+        stage_pending_from_active(false, false, false);
+    }
 }
 
 void peq_dsp_get_pro_cfg(peq_dsp_pro_cfg_t *out_cfg)
@@ -1124,9 +1170,23 @@ bool peq_dsp_is_signal_silent(void)
     return (sec > 0 && sil_ms >= (uint32_t)sec * 1000UL);
 }
 
-// In-line Direct Form II Transposed biquad filter step for single sample
+// In-line biquad / Cytomic TPT SVF filter step for single sample
 static inline float biquad_filter_sample(biquad_state_t *bq, float in, float *w1, float *w2)
 {
+    if (bq->use_svf) {
+        float ic1 = *w1;
+        float ic2 = *w2;
+        float v3 = in - ic2;
+        float v1 = bq->svf_a1 * ic1 + bq->svf_a2 * v3;
+        float v2 = ic2 + bq->svf_a2 * ic1 + bq->svf_a3 * v3;
+        ic1 = 2.0f * v1 - ic1;
+        ic2 = 2.0f * v2 - ic2;
+        if (fabsf(ic1) < 1e-15f) ic1 = 0.0f;
+        if (fabsf(ic2) < 1e-15f) ic2 = 0.0f;
+        *w1 = ic1;
+        *w2 = ic2;
+        return bq->svf_m0 * in + bq->svf_m1 * v1 + bq->svf_m2 * v2;
+    }
     float out = bq->b0 * in + *w1;
     *w1 = bq->b1 * in - bq->a1 * out + *w2;
     *w2 = bq->b2 * in - bq->a2 * out;
@@ -1158,51 +1218,46 @@ static inline float hb_allpass_cascade(float x, float *state, const float *coeff
     return v;
 }
 
-/* Rational Padé tanh approximation (C1 smooth, exact O(x^3) Taylor, zero memory reads) */
-static inline float fast_tanh_f(float x)
+/* Division-free C1-smooth cubic soft saturator: f(0)=0, f'(0)=1, f(±1.5)=±1, f'(±1.5)=0.
+ * Zero software fdiv, zero hard-clamp derivative kink, strictly degree-3 band-limited. */
+static inline float soft_sat_f(float x)
 {
-    if (x > 3.0f) return 1.0f;
-    if (x < -3.0f) return -1.0f;
-    float x2 = x * x;
-    return x * (27.0f + x2) / (27.0f + 9.0f * x2);
+    if (x >= 1.5f) return 1.0f;
+    if (x <= -1.5f) return -1.0f;
+    return x * (1.0f - (4.0f / 27.0f) * x * x);
 }
 
-/* Pure-FPU Bass Enhancer waveshaper (2f + 3f missing-fundamental generator).
- * Input is already LPF'd to <= 150 Hz so 1x rate has zero audible aliasing (< -110 dB)
- * and eliminates all PSRAM LUT lookups + 24 allpass sections/sample. */
+/* Pure-FPU division-free Bass Enhancer waveshaper (2f + 3f missing-fundamental generator).
+ * Input is already LPF'd to <= 150 Hz so 1x rate has zero audible aliasing (< -110 dB). */
 static inline float eval_bass_sample(float x)
 {
     if (!isfinite(x)) return 0.0f;
-    if (x > HARM_LUT_MAX_IN) x = HARM_LUT_MAX_IN;
-    else if (x < -HARM_LUT_MAX_IN) x = -HARM_LUT_MAX_IN;
-    float asym = (x * x) / (1.0f + fabsf(x));
-    float odd = x - fast_tanh_f(1.8f * x) * (1.0f / 1.8f);
-    return fast_tanh_f(0.85f * asym + 1.15f * odd);
+    float s = soft_sat_f(x);
+    float s2 = s * s;
+    float even = s2 * (0.75f - 0.25f * s2);
+    float odd  = s * s2 * (0.55f - 0.15f * s2);
+    return even + odd;
 }
 
-/* Pure-harmonic Aphex-style Exciter waveshaper (f(0)=0, f'(0)=0 -> zero fundamental comb-filtering).
- * Runs entirely in FPU registers so high-frequency stereo audio never thrashes the shared D-cache. */
+/* Division-free, band-limited FMA polynomial Exciter waveshaper (f(0)=0, f'(0)=0 -> zero comb-filtering).
+ * Eliminates all software fdiv instructions and |u|=3 hard-clamp kinks in 2x oversampled path. */
 static inline float eval_exciter_sample(peq_exciter_mode_t mode, float x)
 {
     if (!isfinite(x)) return 0.0f;
-    if (x > HARM_LUT_MAX_IN) x = HARM_LUT_MAX_IN;
-    else if (x < -HARM_LUT_MAX_IN) x = -HARM_LUT_MAX_IN;
+    float s = soft_sat_f(x);
+    float s2 = s * s;
 
-    float x2 = x * x;
     if (mode == PEQ_EXCITER_TUBE) {
-        /* Warm 2nd-order even harmonics (C-infinity smooth, strictly even) */
-        return 1.15f * x2 / (1.0f + 1.5f * x2);
+        /* Warm 2nd-order even harmonics (C1 smooth, strictly even) */
+        return s2 * (0.90f - 0.35f * s2);
     } else if (mode == PEQ_EXCITER_TAPE) {
-        /* Smooth 3rd-order odd harmonics (linear fundamental subtracted) */
-        float u = 1.95f * x;
-        float d = u - fast_tanh_f(u);
-        return 0.85f * fast_tanh_f(1.15f * d);
+        /* Smooth 3rd-order odd harmonics (C1 smooth, strictly odd, zero fundamental) */
+        return s * s2 * (0.62f - 0.18f * s2);
     } else {
         /* Crisp 2nd + 3rd harmonic sheen (band-limited for 2x oversampling) */
-        float even = x2 / (1.0f + 1.8f * x2);
-        float u = 1.95f * x;
-        float odd = fast_tanh_f(1.15f * (u - fast_tanh_f(u)));
-        return 0.75f * even + 0.65f * odd;
+        float even = s2 * (0.65f - 0.25f * s2);
+        float odd  = s * s2 * (0.50f - 0.15f * s2);
+        return even + odd;
     }
 }
 
@@ -1224,12 +1279,21 @@ static inline void stage_harm_biquad_target(biquad_state_t *tgt, const biquad_st
                                             const biquad_state_t *act, bool reset_states,
                                             bool in_crossfade)
 {
+    bool prev_svf = in_crossfade ? tgt->use_svf : act->use_svf;
     tgt->b0 = pend->b0;
     tgt->b1 = pend->b1;
     tgt->b2 = pend->b2;
     tgt->a1 = pend->a1;
     tgt->a2 = pend->a2;
-    if (reset_states) {
+    tgt->svf_a1 = pend->svf_a1;
+    tgt->svf_a2 = pend->svf_a2;
+    tgt->svf_a3 = pend->svf_a3;
+    tgt->svf_m0 = pend->svf_m0;
+    tgt->svf_m1 = pend->svf_m1;
+    tgt->svf_m2 = pend->svf_m2;
+    tgt->use_svf = pend->use_svf;
+
+    if (reset_states || (pend->use_svf != prev_svf)) {
         tgt->w1_l = 0.0f;
         tgt->w2_l = 0.0f;
         tgt->w1_r = 0.0f;
@@ -1268,29 +1332,25 @@ static inline void biquad_stage_target_ch(biquad_state_t *dst, const biquad_stat
                                           const biquad_state_t *act, bool is_right,
                                           bool reset_states, bool in_xfade)
 {
-    bool prev_double = in_xfade ? dst->use_double : act->use_double;
-    dst->b0 = src->b0;   dst->b1 = src->b1;   dst->b2 = src->b2;
-    dst->a1 = src->a1;   dst->a2 = src->a2;
-    dst->db0 = src->db0; dst->db1 = src->db1; dst->db2 = src->db2;
-    dst->da1 = src->da1; dst->da2 = src->da2;
-    dst->use_double = src->use_double;
+    bool prev_svf = in_xfade ? dst->use_svf : act->use_svf;
+    dst->b0 = src->b0;         dst->b1 = src->b1;         dst->b2 = src->b2;
+    dst->a1 = src->a1;         dst->a2 = src->a2;
+    dst->svf_a1 = src->svf_a1; dst->svf_a2 = src->svf_a2; dst->svf_a3 = src->svf_a3;
+    dst->svf_m0 = src->svf_m0; dst->svf_m1 = src->svf_m1; dst->svf_m2 = src->svf_m2;
+    dst->use_svf = src->use_svf;
 
-    bool mode_changed = (src->use_double != prev_double);
+    bool mode_changed = (src->use_svf != prev_svf);
     if (reset_states || mode_changed) {
         if (is_right) {
             dst->w1_r = 0.0f; dst->w2_r = 0.0f;
-            dst->dw1_r = 0.0; dst->dw2_r = 0.0;
         } else {
             dst->w1_l = 0.0f; dst->w2_l = 0.0f;
-            dst->dw1_l = 0.0; dst->dw2_l = 0.0;
         }
     } else if (!in_xfade) {
         if (is_right) {
             dst->w1_r = act->w1_r; dst->w2_r = act->w2_r;
-            dst->dw1_r = act->dw1_r; dst->dw2_r = act->dw2_r;
         } else {
             dst->w1_l = act->w1_l; dst->w2_l = act->w2_l;
-            dst->dw1_l = act->dw1_l; dst->dw2_l = act->dw2_l;
         }
     }
 }
@@ -1320,6 +1380,12 @@ static void consume_pending_updates_core1(void)
             biquad_stage_target_ch(&s_target_biquads_r[i], &s_pending_biquads_r[i],
                                    &s_active_biquads_r[i], true, s_pending_reset_states, s_in_crossfade);
         }
+        for (int t = 0; t < 2; t++) {
+            biquad_stage_target_ch(&s_target_tone_l[t], &s_pending_tone_bq[t],
+                                   &s_active_tone_l[t], false, s_pending_reset_states, s_in_crossfade);
+            biquad_stage_target_ch(&s_target_tone_r[t], &s_pending_tone_bq[t],
+                                   &s_active_tone_r[t], true, s_pending_reset_states, s_in_crossfade);
+        }
         for (int l = 0; l < 2; l++) {
             biquad_stage_target_ch(&s_target_loudness_l[l], &s_pending_loudness_bq[l],
                                    &s_active_loudness_l[l], false, s_pending_reset_states, s_in_crossfade);
@@ -1330,6 +1396,7 @@ static void consume_pending_updates_core1(void)
         s_target_num_bands_r = s_pending_num_bands_r;
         s_target_preamp_linear = s_pending_preamp_linear;
         s_target_is_flat = s_pending_is_flat;
+        s_target_tone_en = s_pending_tone_active;
         s_target_loudness_en = s_pending_loudness_active;
         s_crossfade_step = s_pending_crossfade_step;
         s_crossfade_progress = 0.0f;
@@ -1470,6 +1537,16 @@ static inline void process_peq_loudness_sample(float in_l, float in_r, float *ou
             act_r = biquad_filter_sample(&s_active_biquads_r[b], act_r,
                                          &s_active_biquads_r[b].w1_r, &s_active_biquads_r[b].w2_r);
         }
+        if (s_active_tone_en) {
+            act_l = biquad_filter_sample(&s_active_tone_l[0], act_l,
+                                         &s_active_tone_l[0].w1_l, &s_active_tone_l[0].w2_l);
+            act_l = biquad_filter_sample(&s_active_tone_l[1], act_l,
+                                         &s_active_tone_l[1].w1_l, &s_active_tone_l[1].w2_l);
+            act_r = biquad_filter_sample(&s_active_tone_r[0], act_r,
+                                         &s_active_tone_r[0].w1_r, &s_active_tone_r[0].w2_r);
+            act_r = biquad_filter_sample(&s_active_tone_r[1], act_r,
+                                         &s_active_tone_r[1].w1_r, &s_active_tone_r[1].w2_r);
+        }
         if (s_active_loudness_en) {
             act_l = biquad_filter_sample(&s_active_loudness_l[0], act_l,
                                          &s_active_loudness_l[0].w1_l, &s_active_loudness_l[0].w2_l);
@@ -1496,6 +1573,16 @@ static inline void process_peq_loudness_sample(float in_l, float in_r, float *ou
                 tgt_r = biquad_filter_sample(&s_target_biquads_r[b], tgt_r,
                                              &s_target_biquads_r[b].w1_r, &s_target_biquads_r[b].w2_r);
             }
+            if (s_target_tone_en) {
+                tgt_l = biquad_filter_sample(&s_target_tone_l[0], tgt_l,
+                                             &s_target_tone_l[0].w1_l, &s_target_tone_l[0].w2_l);
+                tgt_l = biquad_filter_sample(&s_target_tone_l[1], tgt_l,
+                                             &s_target_tone_l[1].w1_l, &s_target_tone_l[1].w2_l);
+                tgt_r = biquad_filter_sample(&s_target_tone_r[0], tgt_r,
+                                             &s_target_tone_r[0].w1_r, &s_target_tone_r[0].w2_r);
+                tgt_r = biquad_filter_sample(&s_target_tone_r[1], tgt_r,
+                                             &s_target_tone_r[1].w1_r, &s_target_tone_r[1].w2_r);
+            }
             if (s_target_loudness_en) {
                 tgt_l = biquad_filter_sample(&s_target_loudness_l[0], tgt_l,
                                              &s_target_loudness_l[0].w1_l, &s_target_loudness_l[0].w2_l);
@@ -1515,12 +1602,15 @@ static inline void process_peq_loudness_sample(float in_l, float in_r, float *ou
             if (s_crossfade_progress >= 1.0f) {
                 memcpy(s_active_biquads_l, s_target_biquads_l, sizeof(s_active_biquads_l));
                 memcpy(s_active_biquads_r, s_target_biquads_r, sizeof(s_active_biquads_r));
+                memcpy(s_active_tone_l, s_target_tone_l, sizeof(s_active_tone_l));
+                memcpy(s_active_tone_r, s_target_tone_r, sizeof(s_active_tone_r));
                 memcpy(s_active_loudness_l, s_target_loudness_l, sizeof(s_active_loudness_l));
                 memcpy(s_active_loudness_r, s_target_loudness_r, sizeof(s_active_loudness_r));
                 s_active_preamp_linear = s_target_preamp_linear;
                 s_active_num_bands_l = s_target_num_bands_l;
                 s_active_num_bands_r = s_target_num_bands_r;
                 s_active_is_flat = s_target_is_flat;
+                s_active_tone_en = s_target_tone_en;
                 s_active_loudness_en = s_target_loudness_en;
                 s_in_crossfade = false;
 
@@ -1528,15 +1618,11 @@ static inline void process_peq_loudness_sample(float in_l, float in_r, float *ou
                 for (int i = clear_l; i < PEQ_MAX_BANDS; i++) {
                     s_active_biquads_l[i].w1_l = 0.0f;
                     s_active_biquads_l[i].w2_l = 0.0f;
-                    s_active_biquads_l[i].dw1_l = 0.0;
-                    s_active_biquads_l[i].dw2_l = 0.0;
                 }
                 int clear_r = s_active_is_flat ? 0 : s_active_num_bands_r;
                 for (int i = clear_r; i < PEQ_MAX_BANDS; i++) {
                     s_active_biquads_r[i].w1_r = 0.0f;
                     s_active_biquads_r[i].w2_r = 0.0f;
-                    s_active_biquads_r[i].dw1_r = 0.0;
-                    s_active_biquads_r[i].dw2_r = 0.0;
                 }
             }
         }
@@ -1547,7 +1633,7 @@ static inline void process_peq_loudness_sample(float in_l, float in_r, float *ou
 }
 
 /* Band-major biquad block evaluator:
- * - Sub-bass bands (f0 < 120 Hz): IEEE-754 double-precision DF2T (eliminates low-f0 quantization noise)
+ * - Sub-bass bands (f0 < 120 Hz): Hardware float32 Cytomic TPT SVF (zero quantization noise, ~8 FMA ops/sample)
  * - Mid/high bands (f0 >= 120 Hz): ESP32-S3 PIE SIMD dsps_biquad_f32 (band-major cache locality)
  */
 static inline void run_biquad_block(biquad_state_t *bq, float *buf, size_t len, bool is_right)
@@ -1555,24 +1641,26 @@ static inline void run_biquad_block(biquad_state_t *bq, float *buf, size_t len, 
     if (biquad_is_passthrough(bq)) {
         return;
     }
-    if (bq->use_double) {
-        double w1 = is_right ? bq->dw1_r : bq->dw1_l;
-        double w2 = is_right ? bq->dw2_r : bq->dw2_l;
-        const double b0 = bq->db0, b1 = bq->db1, b2 = bq->db2;
-        const double a1 = bq->da1, a2 = bq->da2;
+    if (bq->use_svf) {
+        float ic1 = is_right ? bq->w1_r : bq->w1_l;
+        float ic2 = is_right ? bq->w2_r : bq->w2_l;
+        const float a1 = bq->svf_a1, a2 = bq->svf_a2, a3 = bq->svf_a3;
+        const float m0 = bq->svf_m0, m1 = bq->svf_m1, m2 = bq->svf_m2;
         for (size_t i = 0; i < len; i++) {
-            double x = (double)buf[i];
-            double y = b0 * x + w1;
-            w1 = b1 * x - a1 * y + w2;
-            w2 = b2 * x - a2 * y;
-            if (fabs(w1) < 1e-30) w1 = 0.0;
-            if (fabs(w2) < 1e-30) w2 = 0.0;
-            buf[i] = (float)y;
+            float v0 = buf[i];
+            float v3 = v0 - ic2;
+            float v1 = a1 * ic1 + a2 * v3;
+            float v2 = ic2 + a2 * ic1 + a3 * v3;
+            ic1 = 2.0f * v1 - ic1;
+            ic2 = 2.0f * v2 - ic2;
+            buf[i] = m0 * v0 + m1 * v1 + m2 * v2;
         }
+        if (fabsf(ic1) < 1e-15f) ic1 = 0.0f;
+        if (fabsf(ic2) < 1e-15f) ic2 = 0.0f;
         if (is_right) {
-            bq->dw1_r = w1; bq->dw2_r = w2;
+            bq->w1_r = ic1; bq->w2_r = ic2;
         } else {
-            bq->dw1_l = w1; bq->dw2_l = w2;
+            bq->w1_l = ic1; bq->w2_l = ic2;
         }
         return;
     }
@@ -1609,6 +1697,12 @@ static inline void process_peq_loudness_block(size_t chunk)
         for (int b = 0; b < s_active_num_bands_r; b++) {
             run_biquad_block(&s_active_biquads_r[b], s_fir_in_r, chunk, true);
         }
+        if (s_active_tone_en) {
+            run_biquad_block(&s_active_tone_l[0], s_fir_in_l, chunk, false);
+            run_biquad_block(&s_active_tone_l[1], s_fir_in_l, chunk, false);
+            run_biquad_block(&s_active_tone_r[0], s_fir_in_r, chunk, true);
+            run_biquad_block(&s_active_tone_r[1], s_fir_in_r, chunk, true);
+        }
         if (s_active_loudness_en) {
             run_biquad_block(&s_active_loudness_l[0], s_fir_in_l, chunk, false);
             run_biquad_block(&s_active_loudness_l[1], s_fir_in_l, chunk, false);
@@ -1635,6 +1729,12 @@ static inline void process_peq_loudness_block(size_t chunk)
     for (int b = 0; b < s_active_num_bands_r; b++) {
         run_biquad_block(&s_active_biquads_r[b], s_fir_in_r, chunk, true);
     }
+    if (s_active_tone_en) {
+        run_biquad_block(&s_active_tone_l[0], s_fir_in_l, chunk, false);
+        run_biquad_block(&s_active_tone_l[1], s_fir_in_l, chunk, false);
+        run_biquad_block(&s_active_tone_r[0], s_fir_in_r, chunk, true);
+        run_biquad_block(&s_active_tone_r[1], s_fir_in_r, chunk, true);
+    }
     if (s_active_loudness_en) {
         run_biquad_block(&s_active_loudness_l[0], s_fir_in_l, chunk, false);
         run_biquad_block(&s_active_loudness_l[1], s_fir_in_l, chunk, false);
@@ -1647,6 +1747,12 @@ static inline void process_peq_loudness_block(size_t chunk)
     }
     for (int b = 0; b < s_target_num_bands_r; b++) {
         run_biquad_block(&s_target_biquads_r[b], s_xfade_tgt_r, chunk, true);
+    }
+    if (s_target_tone_en) {
+        run_biquad_block(&s_target_tone_l[0], s_xfade_tgt_l, chunk, false);
+        run_biquad_block(&s_target_tone_l[1], s_xfade_tgt_l, chunk, false);
+        run_biquad_block(&s_target_tone_r[0], s_xfade_tgt_r, chunk, true);
+        run_biquad_block(&s_target_tone_r[1], s_xfade_tgt_r, chunk, true);
     }
     if (s_target_loudness_en) {
         run_biquad_block(&s_target_loudness_l[0], s_xfade_tgt_l, chunk, false);
@@ -1671,24 +1777,25 @@ static inline void process_peq_loudness_block(size_t chunk)
     if (finished) {
         memcpy(s_active_biquads_l, s_target_biquads_l, sizeof(s_active_biquads_l));
         memcpy(s_active_biquads_r, s_target_biquads_r, sizeof(s_active_biquads_r));
+        memcpy(s_active_tone_l, s_target_tone_l, sizeof(s_active_tone_l));
+        memcpy(s_active_tone_r, s_target_tone_r, sizeof(s_active_tone_r));
         memcpy(s_active_loudness_l, s_target_loudness_l, sizeof(s_active_loudness_l));
         memcpy(s_active_loudness_r, s_target_loudness_r, sizeof(s_active_loudness_r));
         s_active_preamp_linear = s_target_preamp_linear;
         s_active_num_bands_l = s_target_num_bands_l;
         s_active_num_bands_r = s_target_num_bands_r;
         s_active_is_flat = s_target_is_flat;
+        s_active_tone_en = s_target_tone_en;
         s_active_loudness_en = s_target_loudness_en;
         s_in_crossfade = false;
 
         int clear_l = s_active_is_flat ? 0 : s_active_num_bands_l;
         for (int i = clear_l; i < PEQ_MAX_BANDS; i++) {
             s_active_biquads_l[i].w1_l = 0.0f;  s_active_biquads_l[i].w2_l = 0.0f;
-            s_active_biquads_l[i].dw1_l = 0.0;  s_active_biquads_l[i].dw2_l = 0.0;
         }
         int clear_r = s_active_is_flat ? 0 : s_active_num_bands_r;
         for (int i = clear_r; i < PEQ_MAX_BANDS; i++) {
             s_active_biquads_r[i].w1_r = 0.0f;  s_active_biquads_r[i].w2_r = 0.0f;
-            s_active_biquads_r[i].dw1_r = 0.0;  s_active_biquads_r[i].dw2_r = 0.0;
         }
     }
 }

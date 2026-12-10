@@ -85,10 +85,10 @@ static bool webhid_build_band_packet(uint8_t band_idx, peq_channel_t ch, webhid_
         memcpy(&pkt->reserved[25], &exc_hz, sizeof(uint16_t));
         int auto_att_x10 = (int)roundf(fabsf(dyn.auto_preamp_db) * 10.0f);
         if (auto_att_x10 < 0) auto_att_x10 = 0;
-        if (auto_att_x10 > 120) auto_att_x10 = 120;
+        if (auto_att_x10 > 180) auto_att_x10 = 180;
         pkt->reserved[27] = (uint8_t)auto_att_x10;
 
-        /* v0.5.0 DSP Pro telemetry mirrored in reserved[28..31] (packet bytes 40..43) */
+        /* v0.5.0+ / v0.6.0 DSP Pro & Tone Control telemetry mirrored in reserved[28..33] (bytes 40..45) */
         peq_dsp_pro_cfg_t pro;
         peq_dsp_get_pro_cfg(&pro);
         uint8_t pro_flags = (pro.tpdf_dither_enabled ? 0x01U : 0U) |
@@ -97,10 +97,12 @@ static bool webhid_build_band_packet(uint8_t band_idx, peq_channel_t ch, webhid_
                             (pro.dynamic_bass_enabled ? 0x08U : 0U) |
                             (dyn.auto_preamp_enabled ? 0x10U : 0U) |
                             ((pro.output_trim_level & 0x03U) << 5);
-        pkt->reserved[28] = 1U; // DSP Pro telemetry schema version 1
+        pkt->reserved[28] = 2U; // DSP Pro telemetry schema version 2 (adds Tone Control in reserved[32..33])
         pkt->reserved[29] = pro_flags;
         pkt->reserved[30] = pro.dynamic_bass_amount_pct;
         pkt->reserved[31] = dyn.oled_view;
+        pkt->reserved[32] = (uint8_t)pro.tone_bass_db_x10;
+        pkt->reserved[33] = (uint8_t)pro.tone_treble_db_x10;
         return true;
     }
 
@@ -411,6 +413,16 @@ void tud_hid_set_report_cb(uint8_t instance, uint8_t report_id, hid_report_type_
             pro.dynamic_bass_enabled = (flags & 0x08U) != 0U;
             pro.dynamic_bass_amount_pct = (pkt->filter_type <= 100U) ? pkt->filter_type : 100U;
             pro.output_trim_level = (flags >> 5) & 0x03U;
+            if ((flags & 0x80U) != 0U) {
+                int8_t tb = (int8_t)pkt->reserved[0];
+                int8_t tt = (int8_t)pkt->reserved[1];
+                if (tb < -60) tb = -60;
+                if (tb > 60) tb = 60;
+                if (tt < -60) tt = -60;
+                if (tt > 60) tt = 60;
+                pro.tone_bass_db_x10 = tb;
+                pro.tone_treble_db_x10 = tt;
+            }
             peq_dsp_set_pro_cfg(&pro);
             peq_dsp_set_auto_preamp_enabled((flags & 0x10U) != 0U);
             if (pkt->enabled != 0xFFU && pkt->enabled < OLED_VIEW_COUNT) {

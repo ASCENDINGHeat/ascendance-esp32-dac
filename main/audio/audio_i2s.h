@@ -85,6 +85,19 @@ int audio_pipeline_get_sample_rate(void);
 void audio_pipeline_get_dma_sync(uint32_t *out_frames_sent, int64_t *out_last_us, uint32_t *out_underruns);
 
 /**
+ * @brief Mark whether audio frames are actively being streamed to I2S DMA.
+ *
+ * Gates DMA queue-overflow underrun counting so idle silence periods do not
+ * generate false-positive underrun telemetry.
+ */
+void audio_pipeline_set_stream_active(bool active);
+
+/**
+ * @brief Reset cumulative I2S TX DMA underrun counter to zero.
+ */
+void audio_pipeline_reset_dma_underruns(void);
+
+/**
  * @brief Set software master volume with saturation protection.
  *
  * @param volume_percent Volume level from 0 to 100.

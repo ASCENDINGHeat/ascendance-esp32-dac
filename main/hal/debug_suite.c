@@ -387,7 +387,7 @@ static void debug_log_dsp_snapshot(void)
                  (int)slot, slot_name, bypass ? 1 : 0, (double)s_prof_l.preamp_gain_db,
                  active_cnt, sub120_cnt, (pos > 0) ? s_bands_buf : "flat");
     }
-    ESP_LOGI(TAG, "DSP Modules: lim=%d loud=%d autoPre=%d(%.1fdB) fir=%d(%u/%u) bass=%d(%u%%@%uHz) exc=%d(%s,%u%%@%uHz) pro(dith=%d sub=%d dynB=%d/%u%% trim=%u) mix(m=%d bal=%d w=%u%% cf=%u)",
+    ESP_LOGI(TAG, "DSP Modules: lim=%d loud=%d autoPre=%d(%.1fdB) fir=%d(%u/%u) bass=%d(%u%%@%uHz) exc=%d(%s,%u%%@%uHz) pro(dith=%d sub=%d dynB=%d/%u%% trim=%u tone=%+.1f/%+.1fdB) mix(m=%d bal=%d w=%u%% cf=%u)",
              dyn.limiter_enabled ? 1 : 0, (int)dyn.loudness_mode,
              dyn.auto_preamp_enabled ? 1 : 0, (double)dyn.auto_preamp_db,
              dyn.fir_enabled ? 1 : 0, (unsigned)dyn.fir_taps_l, (unsigned)dyn.fir_taps_r,
@@ -395,6 +395,7 @@ static void debug_log_dsp_snapshot(void)
              harm.exciter_enabled ? 1 : 0, exc_str, (unsigned)harm.exciter_amount_pct, (unsigned)harm.exciter_freq_hz,
              pro.tpdf_dither_enabled ? 1 : 0, pro.subsonic_filter_enabled ? 1 : 0,
              pro.dynamic_bass_enabled ? 1 : 0, (unsigned)pro.dynamic_bass_amount_pct, (unsigned)pro.output_trim_level,
+             (double)pro.tone_bass_db_x10 * 0.1, (double)pro.tone_treble_db_x10 * 0.1,
              (int)mix.mode, (int)mix.balance, (unsigned)mix.width_pct, (unsigned)mix.crossfeed_level);
 }
 
@@ -513,6 +514,7 @@ void debug_suite_handle_hid_packet(const webhid_peq_packet_t *pkt)
             atomic_store_explicit(&s_dsp_peak_us, 0U, memory_order_relaxed);
             atomic_store_explicit(&s_clip_blocks, 0U, memory_order_relaxed);
             atomic_store_explicit(&s_lim_blocks, 0U, memory_order_relaxed);
+            audio_pipeline_reset_dma_underruns();
         }
         if (rate == 0U) rate = 4U;
         if (rate > 10U) rate = 10U;
@@ -584,17 +586,21 @@ void debug_suite_handle_hid_packet(const webhid_peq_packet_t *pkt)
 
 void debug_suite_record_dsp_block(uint32_t elapsed_us, uint32_t budget_us)
 {
-    if (budget_us > 0U) {
-        atomic_store_explicit(&s_dsp_budget_us, budget_us, memory_order_relaxed);
+    if (budget_us == 0U) {
+        return;
     }
+    /* Normalize execution time to a fixed 1000 us (1 ms) real-time budget across variable block sizes */
+    uint32_t norm_us = (uint32_t)(((uint64_t)elapsed_us * 1000ULL + (uint64_t)(budget_us >> 1)) / (uint64_t)budget_us);
+    atomic_store_explicit(&s_dsp_budget_us, 1000U, memory_order_relaxed);
+
     uint32_t prev_q4 = atomic_load_explicit(&s_dsp_avg_us_q4, memory_order_relaxed);
-    uint32_t next_q4 = (prev_q4 == 0U) ? (elapsed_us << 4)
-                                       : (prev_q4 - (prev_q4 >> 4) + elapsed_us);
+    uint32_t next_q4 = (prev_q4 == 0U) ? (norm_us << 4)
+                                       : (prev_q4 - (prev_q4 >> 4) + norm_us);
     atomic_store_explicit(&s_dsp_avg_us_q4, next_q4, memory_order_relaxed);
 
     uint32_t peak = atomic_load_explicit(&s_dsp_peak_us, memory_order_relaxed);
-    if (elapsed_us > peak) {
-        atomic_store_explicit(&s_dsp_peak_us, elapsed_us, memory_order_relaxed);
+    if (norm_us > peak) {
+        atomic_store_explicit(&s_dsp_peak_us, norm_us, memory_order_relaxed);
     }
 }
 

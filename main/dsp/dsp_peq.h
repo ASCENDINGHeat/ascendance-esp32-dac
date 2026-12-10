@@ -109,7 +109,7 @@ typedef struct {
     uint16_t            fir_taps_l;
     uint16_t            fir_taps_r;
     bool                auto_preamp_enabled;
-    float               auto_preamp_db;   // Computed auto attenuation (0.0 to -12.0 dB)
+    float               auto_preamp_db;   // Computed auto attenuation (0.0 to -18.0 dB)
 } peq_dynamics_cfg_t;
 
 typedef enum {
@@ -225,7 +225,7 @@ void peq_dsp_get_dynamics_cfg(peq_dynamics_cfg_t *out_cfg);
 void peq_dsp_set_harmonics_cfg(const peq_harmonics_cfg_t *cfg);
 void peq_dsp_get_harmonics_cfg(peq_harmonics_cfg_t *out_cfg);
 
-/* ---- v0.5.0 DSP Pro Configuration (0x0F / 0xFD[40..47]) ---- */
+/* ---- v0.5.0+ DSP Pro & v0.6.0 Tone Control Configuration (0x0F / 0xFD[40..45]) ---- */
 
 typedef struct {
     bool    tpdf_dither_enabled;
@@ -234,6 +234,8 @@ typedef struct {
     bool    dynamic_bass_enabled;
     uint8_t dynamic_bass_amount_pct; // 0..100
     uint8_t output_trim_level;       // 0=0dB, 1=-6dB, 2=-12dB, 3=-18dB
+    int8_t  tone_bass_db_x10;        // -60..+60 (-6.0..+6.0 dB, 100 Hz Low Shelf, 0.5 dB UI steps)
+    int8_t  tone_treble_db_x10;      // -60..+60 (-6.0..+6.0 dB, 10 kHz High Shelf, 0.5 dB UI steps)
 } peq_dsp_pro_cfg_t;
 
 void peq_dsp_set_pro_cfg(const peq_dsp_pro_cfg_t *cfg);

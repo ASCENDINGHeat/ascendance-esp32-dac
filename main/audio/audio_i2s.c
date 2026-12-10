@@ -29,9 +29,10 @@ static _Atomic uint32_t s_mute_mask = 0U;
 static _Atomic float s_volume_factor = 0.64f;
 
 // Lock-free I2S DMA completion telemetry (updated in IRAM ISR, read on Core 0 for UAC1 10.14 feedback)
-static DRAM_ATTR _Atomic uint32_t s_dma_frames_sent = 0;
-static DRAM_ATTR _Atomic int64_t  s_dma_last_us     = 0;
-static DRAM_ATTR _Atomic uint32_t s_dma_underruns   = 0;
+static DRAM_ATTR _Atomic uint32_t s_dma_frames_sent   = 0;
+static DRAM_ATTR _Atomic int64_t  s_dma_last_us       = 0;
+static DRAM_ATTR _Atomic uint32_t s_dma_underruns     = 0;
+static DRAM_ATTR _Atomic bool     s_dma_stream_active = false;
 
 static bool IRAM_ATTR i2s_tx_on_sent_cb(i2s_chan_handle_t handle, i2s_event_data_t *event, void *user_ctx)
 {
@@ -51,7 +52,9 @@ static bool IRAM_ATTR i2s_tx_on_send_q_ovf_cb(i2s_chan_handle_t handle, i2s_even
     (void)handle;
     (void)event;
     (void)user_ctx;
-    atomic_fetch_add_explicit(&s_dma_underruns, 1U, memory_order_relaxed);
+    if (atomic_load_explicit(&s_dma_stream_active, memory_order_relaxed)) {
+        atomic_fetch_add_explicit(&s_dma_underruns, 1U, memory_order_relaxed);
+    }
     return false;
 }
 
@@ -206,6 +209,7 @@ void audio_pipeline_set_sample_rate(int new_rate)
     ESP_LOGI(TAG, "Reconfiguring I2S sample rate: %d Hz -> %d Hz", cur_sr, new_rate);
 
     // Invariant 6: Must disable channel before clock reconfig (caller asserts GPIO 7 LOW >=15 ms first)
+    atomic_store_explicit(&s_dma_stream_active, false, memory_order_release);
     i2s_channel_disable(s_tx_chan);
     i2s_std_clk_config_t clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(new_rate);
     esp_err_t ret = i2s_channel_reconfig_std_clock(s_tx_chan, &clk_cfg);
@@ -231,6 +235,16 @@ void IRAM_ATTR audio_pipeline_get_dma_sync(uint32_t *out_frames_sent, int64_t *o
     if (out_frames_sent) *out_frames_sent = frames;
     if (out_last_us) *out_last_us = last_us;
     if (out_underruns) *out_underruns = underruns;
+}
+
+void audio_pipeline_set_stream_active(bool active)
+{
+    atomic_store_explicit(&s_dma_stream_active, active, memory_order_release);
+}
+
+void audio_pipeline_reset_dma_underruns(void)
+{
+    atomic_store_explicit(&s_dma_underruns, 0U, memory_order_relaxed);
 }
 
 static _Atomic bool s_log_vol_taper = false;
@@ -410,6 +424,7 @@ esp_err_t audio_pipeline_deinit(void)
         return ESP_OK;
     }
     ESP_LOGI(TAG, "Deinitializing I2S audio pipeline...");
+    audio_pipeline_set_stream_active(false);
     audio_pipeline_set_mute_reason(AUDIO_MUTE_RECLOCK, true);
     vTaskDelay(pdMS_TO_TICKS(16)); // Invariant 6: assert GPIO 7 LOW >= 15 ms before disabling I2S
     led_indicator_clear();

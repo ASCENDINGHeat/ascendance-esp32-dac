@@ -85,6 +85,7 @@ static void audio_dsp_task(void *pvParameters)
             ESP_LOGI(TAG, "Core 1 zero-pop reclocking to %lu Hz", (unsigned long)new_sr);
             auto_muted_by_silence = false;
             usb_idle_ms = 0;
+            audio_pipeline_set_stream_active(false);
             audio_pipeline_set_mute_reason(AUDIO_MUTE_SILENCE, false);
             audio_pipeline_set_mute_reason(AUDIO_MUTE_RECLOCK, true);
             vTaskDelay(pdMS_TO_TICKS(16));
@@ -119,6 +120,7 @@ static void audio_dsp_task(void *pvParameters)
                 int64_t dt = esp_timer_get_time() - t0;
                 uint32_t budget_us = (uint32_t)(((uint64_t)tone_pairs * 1000000ULL) / (uint64_t)cur_sr);
                 debug_suite_record_dsp_block((dt > 0) ? (uint32_t)dt : 0U, budget_us);
+                audio_pipeline_set_stream_active(true);
                 audio_pipeline_write_s32(s_dsp_s32_buf, tone_pairs * 2 * sizeof(int32_t));
                 continue;
             }
@@ -156,12 +158,16 @@ static void audio_dsp_task(void *pvParameters)
                             audio_pipeline_set_mute_reason(AUDIO_MUTE_SILENCE, false);
                             ESP_LOGI(TAG, "Signal resumed: auto-mute released (1ms wake ramp).");
                         }
+                        audio_pipeline_set_stream_active(true);
                         audio_pipeline_write_s32(s_dsp_s32_buf, pairs * 2 * sizeof(int32_t));
                         continue;
                     }
                 }
             }
 
+            if (usb_idle_ms >= 10) {
+                audio_pipeline_set_stream_active(false);
+            }
             if (usb_idle_ms == 100) {
                 peq_dsp_clear_vu_metrics();
             }
@@ -240,6 +246,7 @@ static void audio_dsp_task(void *pvParameters)
 
         // Process synthesized audio through active PEQ + Matrix/Crossfeed into 32-bit I2S frames
         peq_dsp_process_interleaved_s16_to_s32(s_synth_s16_buf, s_dsp_s32_buf, buffer_pairs, vol_factor);
+        audio_pipeline_set_stream_active(true);
         audio_pipeline_write_s32(s_dsp_s32_buf, buffer_pairs * 2 * sizeof(int32_t));
     }
 

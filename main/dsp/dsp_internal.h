@@ -37,6 +37,7 @@
 #define PEQ_HARM_VERSION_V1 1U
 #define PEQ_DSP_PRO_MAGIC_V1   0x44535031UL // "DSP1"
 #define PEQ_DSP_PRO_VERSION_V1 1U
+#define PEQ_DSP_PRO_VERSION_V2 2U
 
 #define CROSSFEED_MAX_DELAY 32
 #define FIR_BLOCK_MAX       128
@@ -54,10 +55,9 @@ typedef struct {
     float  b0, b1, b2, a1, a2;
     float  w1_l, w2_l;
     float  w1_r, w2_r;
-    double db0, db1, db2, da1, da2;
-    double dw1_l, dw2_l;
-    double dw1_r, dw2_r;
-    bool   use_double;
+    float  svf_a1, svf_a2, svf_a3;
+    float  svf_m0, svf_m1, svf_m2;
+    bool   use_svf;
 } biquad_state_t;
 
 typedef struct {
@@ -172,6 +172,16 @@ typedef struct __attribute__((packed)) {
     uint32_t crc32;
 } peq_dsp_pro_nvs_v1_t;
 
+typedef struct __attribute__((packed)) {
+    uint32_t magic;
+    uint16_t version;
+    uint8_t  flags;                  // bit0:tpdf, bit1:subsonic, bit2:log_taper, bit3:dyn_bass, bits5..6:output_trim (0..3)
+    uint8_t  dynamic_bass_amount_pct;// 0..100
+    int8_t   tone_bass_db_x10;       // -60..+60 (-6.0..+6.0 dB)
+    int8_t   tone_treble_db_x10;     // -60..+60 (-6.0..+6.0 dB)
+    uint32_t crc32;
+} peq_dsp_pro_nvs_v2_t;
+
 
 /* Shared Core 0/1 synchronization lock & state (defined in main/dsp/peq_dsp.c) */
 extern portMUX_TYPE s_peq_lock;
@@ -228,12 +238,13 @@ static inline void set_passthrough_coeffs(biquad_state_t *out_bq)
     out_bq->b2 = 0.0f;
     out_bq->a1 = 0.0f;
     out_bq->a2 = 0.0f;
-    out_bq->db0 = 1.0;
-    out_bq->db1 = 0.0;
-    out_bq->db2 = 0.0;
-    out_bq->da1 = 0.0;
-    out_bq->da2 = 0.0;
-    out_bq->use_double = false;
+    out_bq->svf_a1 = 0.0f;
+    out_bq->svf_a2 = 0.0f;
+    out_bq->svf_a3 = 0.0f;
+    out_bq->svf_m0 = 1.0f;
+    out_bq->svf_m1 = 0.0f;
+    out_bq->svf_m2 = 0.0f;
+    out_bq->use_svf = false;
 }
 
 /* Internal cross-module helpers */
@@ -241,6 +252,8 @@ void calculate_biquad(const peq_band_param_t *band, float sample_rate, biquad_st
 bool biquad_is_passthrough(const biquad_state_t *bq);
 void compute_loudness_biquads(peq_loudness_mode_t mode, int vol_pct, float sample_rate,
                               bool ab_bypass, biquad_state_t out_loud[2], bool *out_active);
+void compute_tone_biquads(int8_t bass_db_x10, int8_t treble_db_x10, float sample_rate,
+                          bool ab_bypass, biquad_state_t out_tone[2], bool *out_active);
 void apply_profile_to_biquads(const peq_profile_t *prof, float sample_rate, bool ab_bypass,
                               biquad_state_t *target, float *preamp_lin,
                               int *out_num_bands, bool *out_is_flat);
@@ -248,9 +261,11 @@ void calc_butterworth_lpf(double fc, double sr, biquad_state_t *out);
 void calc_butterworth_hpf(double fc, double sr, biquad_state_t *out);
 float compute_auto_preamp_db(const biquad_state_t *bq_l, int nb_l,
                              const biquad_state_t *bq_r, int nb_r,
+                             const biquad_state_t *tone_bq, bool tone_en,
                              const biquad_state_t *loud_bq, bool loud_en,
-                             const peq_harmonics_cfg_t *harm, bool ab_bypass,
-                             float sample_rate);
+                             const peq_harmonics_cfg_t *harm,
+                             const peq_dsp_pro_cfg_t *pro,
+                             bool ab_bypass, float sample_rate);
 
 void compute_mixer_rt(const peq_mixer_config_t *cfg, float sample_rate, mixer_rt_t *out);
 void setup_default_mixer(peq_mixer_config_t *cfg);
