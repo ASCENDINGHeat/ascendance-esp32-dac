@@ -7,12 +7,14 @@
 #include <stddef.h>
 #include <string.h>
 #include <math.h>
+#include <stdatomic.h>
 
 #include "esp_log.h"
 #include "esp_dsp.h"
 #include "esp_heap_caps.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "freertos/semphr.h"
 #include "nvs_flash.h"
 #include "nvs.h"
 
@@ -69,6 +71,14 @@ typedef struct {
     int   cf_delay_samples;
     bool  identity;
 } mixer_rt_t;
+
+typedef struct {
+    float delay_l[CROSSFEED_MAX_DELAY];
+    float delay_r[CROSSFEED_MAX_DELAY];
+    int   idx;
+    float lp_l;
+    float lp_r;
+} mixer_cf_state_t;
 
 typedef struct {
     float x1_l, y1_l;
@@ -183,8 +193,9 @@ typedef struct __attribute__((packed)) {
 } peq_dsp_pro_nvs_v2_t;
 
 
-/* Shared Core 0/1 synchronization lock & state (defined in main/dsp/peq_dsp.c) */
+/* Shared Core 0/1 synchronization lock & state (defined in main/dsp/dsp_state.c) */
 extern portMUX_TYPE s_peq_lock;
+extern SemaphoreHandle_t s_stage_mutex;
 
 extern peq_slot_t s_slots[PEQ_USER_SLOT_COUNT];
 extern bool s_ab_bypass;
@@ -204,6 +215,20 @@ extern bool                s_auto_preamp_enabled;
 extern float               s_auto_preamp_db;
 extern peq_dsp_pro_cfg_t   s_dsp_pro_cfg;
 
+extern _Atomic bool        s_tpdf_dither_rt_en;
+extern _Atomic bool        s_subsonic_rt_en;
+extern dc_block_state_t    s_subsonic_dc;
+extern _Atomic bool        s_dynbass_rt_en;
+extern _Atomic uint8_t     s_dynbass_rt_amt;
+extern _Atomic bool        s_ab_bypass_rt;
+extern _Atomic uint8_t     s_output_trim_rt;
+extern biquad_state_t      s_dynbass_lpf;
+extern float               s_dynbass_env;
+extern float               s_dynbass_gain;
+extern float               s_dynbass_att_c;
+extern float               s_dynbass_rel_c;
+extern float               s_dynbass_smooth_c;
+
 extern peq_harmonics_cfg_t s_harm_cfg;
 
 extern float    s_fir_upload_l[PEQ_FIR_MAX_TAPS_48K];
@@ -219,6 +244,80 @@ extern uint16_t s_fir_expected_offset_r;
 extern bool     s_pending_fir_update;
 extern bool     s_pending_fir_coeffs_update;
 
+/* Staged pending updates (written on Core 0 under s_peq_lock, consumed by Core 1) */
+extern biquad_state_t s_pending_biquads_l[PEQ_MAX_BANDS];
+extern biquad_state_t s_pending_biquads_r[PEQ_MAX_BANDS];
+extern biquad_state_t s_pending_tone_bq[2];
+extern biquad_state_t s_pending_loudness_bq[2];
+extern int            s_pending_num_bands_l;
+extern int            s_pending_num_bands_r;
+extern float          s_pending_preamp_linear;
+extern bool           s_pending_is_flat;
+extern bool           s_pending_tone_active;
+extern bool           s_pending_loudness_active;
+extern bool           s_pending_reset_states;
+extern bool           s_pending_update;
+extern float          s_pending_crossfade_step;
+extern mixer_rt_t     s_pending_mixer_rt;
+extern bool           s_pending_mixer_update;
+extern bool           s_pending_mixer_reset;
+extern float          s_pending_mixer_step;
+extern bool           s_pending_limiter_enabled;
+extern bool           s_pending_wake_ramp;
+extern harm_rt_t      s_harm_pending;
+extern bool           s_harm_pending_update;
+extern bool           s_harm_pending_reset_states;
+extern float          s_harm_pending_crossfade_step;
+
+/* Core 1 DSP runtime state (initialized in dsp_state.c, owned by audio_dsp_task) */
+extern int            s_active_num_bands_l;
+extern int            s_active_num_bands_r;
+extern int            s_target_num_bands_l;
+extern int            s_target_num_bands_r;
+
+extern biquad_state_t s_active_biquads_l[PEQ_MAX_BANDS];
+extern biquad_state_t s_active_biquads_r[PEQ_MAX_BANDS];
+extern biquad_state_t s_target_biquads_l[PEQ_MAX_BANDS];
+extern biquad_state_t s_target_biquads_r[PEQ_MAX_BANDS];
+
+extern biquad_state_t s_active_tone_l[2];
+extern biquad_state_t s_active_tone_r[2];
+extern biquad_state_t s_target_tone_l[2];
+extern biquad_state_t s_target_tone_r[2];
+extern bool           s_active_tone_en;
+extern bool           s_target_tone_en;
+
+extern biquad_state_t s_active_loudness_l[2];
+extern biquad_state_t s_active_loudness_r[2];
+extern biquad_state_t s_target_loudness_l[2];
+extern biquad_state_t s_target_loudness_r[2];
+extern bool           s_active_loudness_en;
+extern bool           s_target_loudness_en;
+
+extern float          s_active_preamp_linear;
+extern float          s_target_preamp_linear;
+
+extern bool           s_active_is_flat;
+extern bool           s_target_is_flat;
+
+extern bool           s_in_crossfade;
+extern float          s_crossfade_progress;
+extern float          s_crossfade_step;
+
+extern harm_rt_t      s_harm_active;
+extern harm_rt_t      s_harm_target;
+extern bool           s_harm_in_crossfade;
+extern float          s_harm_crossfade_progress;
+extern float          s_harm_crossfade_step;
+
+extern mixer_rt_t       s_mixer_active;
+extern mixer_rt_t       s_mixer_target;
+extern mixer_cf_state_t s_cf_active;
+extern mixer_cf_state_t s_cf_target;
+extern bool             s_mixer_in_crossfade;
+extern float            s_mixer_xfade_progress;
+extern float            s_mixer_xfade_step;
+
 extern __attribute__((aligned(16))) float s_fir_coeffs_l[PEQ_FIR_MAX_TAPS_48K];
 extern __attribute__((aligned(16))) float s_fir_coeffs_r[PEQ_FIR_MAX_TAPS_48K];
 extern __attribute__((aligned(16))) float s_fir_delay_l[PEQ_FIR_MAX_TAPS_48K + 16];
@@ -230,6 +329,40 @@ extern bool      s_fir_rt_active_r;
 extern bool      s_fir_rt_en;
 extern float     s_fir_wet_gain;
 extern float     s_fir_target_wet_gain;
+
+extern float    s_la_buf_l[LA_MAX_FRAMES];
+extern float    s_la_buf_r[LA_MAX_FRAMES];
+extern int      s_la_pos;
+extern int      s_la_len;
+extern float    s_la_gain;
+extern float    s_la_target_g;
+extern int      s_la_hold_cnt;
+extern float    s_la_att_coeff;
+extern float    s_la_rel_coeff;
+extern bool     s_limiter_rt_en;
+extern int      s_rt_sr;
+
+extern float    s_wake_ramp_gain;
+extern float    s_wake_ramp_step;
+extern float    s_vol_smooth;
+extern float    s_vol_smooth_coeff;
+extern uint64_t s_silence_samples;
+
+/* Lock-free VU & Auto-Mute telemetry (written on Core 1, read on Core 0) */
+extern _Atomic uint32_t s_vu_peak_u32_l;
+extern _Atomic uint32_t s_vu_peak_u32_r;
+extern _Atomic uint32_t s_vu_rms_u32_l;
+extern _Atomic uint32_t s_vu_rms_u32_r;
+extern _Atomic bool     s_vu_lim_active;
+extern _Atomic bool     s_vu_clip_latched;
+extern _Atomic uint32_t s_vu_silence_ms;
+extern _Atomic uint32_t s_vu_clear_gen;
+
+/* Lock-free 1024-sample mono snapshot for Core 0 32-band FFT Spectrum OLED view */
+extern float            s_fft_snap[PEQ_FFT_SIZE];
+extern _Atomic bool     s_fft_snap_req;
+extern _Atomic bool     s_fft_snap_ready;
+extern _Atomic int      s_fft_snap_sr;
 
 static inline void set_passthrough_coeffs(biquad_state_t *out_bq)
 {
@@ -287,6 +420,8 @@ void save_fir_nvs_internal(peq_channel_t ch);
 esp_err_t save_harm_nvs_internal(void);
 esp_err_t save_dsp_pro_nvs_internal(void);
 void load_user_profile_nvs(void);
+
+void configure_limiter_rt_for_sr(int sample_rate);
 
 void stage_pending_from_active_ex(bool reset_states, bool stage_mixer, bool stage_fir, bool stage_harm);
 void stage_pending_from_active(bool reset_states, bool stage_mixer, bool stage_fir);
