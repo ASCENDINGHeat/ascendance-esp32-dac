@@ -1,7 +1,7 @@
 # Project ASCENDANCE — Codebase Modularization & Micro-WP Plan (`v0.6.0`)
 
 > **Status:** Active Architecture & Execution Plan  
-> **Baseline:** `dev` @ `35d19a2` after **WP-0** (Firmware DSP TPT SVF, FMA Harmonics, Tone Control, Auto-Preamp `-18 dB`, `-O2`/240 MHz — CI green)  
+> **Baseline:** `dev` @ `0ef1acb` after **WP-0** (Firmware DSP fixes/Tone Control) & **WP-0b** (Firmware DSP split — CI `49771049737` green)  
 > **Scope:** Broad sweep of all source files `> 500 LOC` across Firmware (`main/`), WebHID (`tools/webhid_tuner/src/`), and Android Companion (`tools/android_companion/`)  
 > **Execution Strategy:** Interleaved per Work Package, sliced into short single-session **Micro-WPs** so autonomous agents and reviewers never wrestle with monoliths or run marathon turns.
 
@@ -122,7 +122,7 @@ To keep every agent session fast, reviewable, and low-risk, the remaining `v0.6.
 | Micro-WP | Subsystem | Type | Exact Scope | Exit Verification Gate |
 | :--- | :--- | :--- | :--- | :--- |
 | **WP-0** *(done)* | Firmware DSP | Feature / Fix | TPT SVF `< 120 Hz`, FMA harmonics, Tone Control DSP/NVS/HID, Auto-Preamp `-18 dB`, `-O2`/240 MHz, telemetry accuracy | Math check + CI green on `dev` |
-| **WP-0b** | Firmware DSP | Refactor | Split `dsp_core.c` → `dsp_state.c`, `dsp_api.c`, `dsp_rt_kernels.h`, `dsp_rt_pipeline.c`; split `dsp_biquad.c` → `+ dsp_curve_preamp.c`; update `main/CMakeLists.txt` | ESP-IDF v6.1 CI green (zero behavior change) |
+| **WP-0b** *(done)* | Firmware DSP | Refactor | Split `dsp_core.c` → `dsp_state.c`, `dsp_api.c`, `dsp_rt_kernels.h`, `dsp_rt_pipeline.c`; split `dsp_biquad.c` → `+ dsp_curve_preamp.c`; update `main/CMakeLists.txt` | ESP-IDF v6.1 CI green (`0ef1acb`, run `49771049737`) |
 | **WP-1a** | Firmware UI | Refactor | Split `ui_oled.c` → `+ ui_oled_views.c`, `ui_oled_menu.c`; split `main.c` → `+ ui_menu_ctrl.c`, `ui_eq_editor.c` | ESP-IDF v6.1 CI green (zero behavior change) |
 | **WP-1b** | Firmware UI | Feature | Implement 2-level categorized OLED submenu (`EQ & Presets >`, `Tone & DSP >`, `Output & Sys >`, `Save to DAC *`, `Exit Menu`) + Tone Control menu items + unsaved `*` dirty badge (`<= 20` chars/line) | Line-width audit (`<= 20` chars) + ESP-IDF CI green |
 | **WP-2a** | WebHID Core | Refactor + Codec | Split `hid/protocol.js` (`constants`/`encoders`/`decoders`/`debugProtocol`) & `useAscendanceDevice.js` (4 domain hooks); add `0x0F`/`0xFD` Tone Control & `-18 dB` Auto-Preamp parity | `npm test` + `npm run build` + `node --check` |

@@ -1,8 +1,8 @@
 # Project ASCENDANCE — Session Handover (`v0.6.0` & Debug Suite)
 
 **Last Updated:** 2026-12-16
-**Active Branch:** `dev` (`35d19a2`, branched from `main` @ `v0.5.3` / `ce39fa7`, synced with `origin/dev`)
-**Latest CI Status:** GitHub Actions run `48611440645` (`35d19a2` on `dev`, `debug-suite.yml`) — **ALL GREEN** (Firmware ESP-IDF v6.1, WebHID `VITE_DEBUG_SUITE=1`, Android `.debug` APK).
+**Active Branch:** `dev` (`0ef1acb`, branched from `main` @ `v0.5.3` / `ce39fa7`, synced with `origin/dev`)
+**Latest CI Status:** GitHub Actions run `49771049737` (`0ef1acb` on `dev`, `debug-suite.yml`) — **ALL GREEN** (Firmware ESP-IDF v6.1, WebHID `VITE_DEBUG_SUITE=1`, Android `.debug` APK).
 **Hardware Constraint (CRITICAL):** On-board CH340/CH430P USB-UART bridge is **dead**. Firmware is flashed via ESP32-S3 native USB-Serial/JTAG Download Mode (`GPIO 19/20`), and TinyUSB owns `GPIO 19/20` once booted — therefore **HID (`EP 0x02`/`0x82`) is the sole live diagnostic/log channel** (never add USB CDC, which would exhaust ESP32-S3's `1,024 B` shared DWC2 FIFO).
 
 ---
@@ -97,8 +97,8 @@ Implemented single-codebase, backwards- & forwards-compatible **Debug Suite** ac
 
 Each Micro-WP touches **1 subsystem**, **2–6 files**, keeps every file within `250–450 LOC`, and ends with a deterministic verification gate (full split blueprints in [`docs/reference/modularization_plan_v0.6.0.md`](docs/reference/modularization_plan_v0.6.0.md)):
 
-1. **Next Up — `WP-0b` (Firmware DSP Split, zero behavior change):** Split `dsp_core.c` (`2,284` LOC) → `dsp_state.c`, `dsp_api.c`, `dsp_rt_kernels.h` (`static inline` Core 1 hot path), `dsp_rt_pipeline.c`; split `dsp_biquad.c` (`580` LOC) → `+ dsp_curve_preamp.c`; update `main/CMakeLists.txt`. *(Gate: ESP-IDF v6.1 CI green.)*
-2. **`WP-1a` (Firmware UI Split):** Split `ui_oled.c` (`1,016` LOC) → `+ ui_oled_views.c`, `ui_oled_menu.c`; split `main.c` (`985` LOC) → `+ ui_menu_ctrl.c`, `ui_eq_editor.c`.
+1. **`WP-0b` *(done — `0ef1acb`, CI `49771049737` green)*:** Split `dsp_core.c` (`2,284` LOC) → `dsp_state.c` (`360`), `dsp_api.c` (`724`), `dsp_rt_kernels.h` (`387`, `static inline` Core 1 hot path), `dsp_rt_pipeline.c` (`808`); split `dsp_biquad.c` (`580` → `419`) + `dsp_curve_preamp.c` (`162`); updated `dsp_internal.h` & `main/CMakeLists.txt`.
+2. **Next Up — `WP-1a` (Firmware UI Split):** Split `ui_oled.c` (`1,016` LOC) → `+ ui_oled_views.c`, `ui_oled_menu.c`; split `main.c` (`985` LOC) → `+ ui_menu_ctrl.c`, `ui_eq_editor.c`.
 3. **`WP-1b` (Firmware OLED 2-Level Menu):** Categorized submenus (`EQ & Presets >`, `Tone & DSP >`, `Output & Sys >`, `Save to DAC *`, `Exit Menu`) + Tone Control items + unsaved `*` dirty badge (`<= 20` chars/line at `x = 2`).
 4. **`WP-2a` (WebHID Core Split + Codec Parity):** Split `hid/protocol.js` & `useAscendanceDevice.js` (thin facade + 4 domain hooks); add `0x0F`/`0xFD` v2 Tone Control & `-18 dB` Auto-Preamp parity.
 5. **`WP-2b` (WebHID EQ & Tone UI):** Split `BandGrid.jsx` (`+ BandRow.jsx`); add PEQ / 10-Band GEQ (`31 Hz–16 kHz`, `Q=1.41`) switcher, client-side per-band Bypass/Solo, Tone Control card, and inline click-to-edit numeric inputs.
