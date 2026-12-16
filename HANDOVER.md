@@ -27,7 +27,7 @@ Read these repository files before making edits:
   ```
 - **ESP32-S3 Firmware (`main/`):**
   - Local (if ESP-IDF v6.1 is installed): `idf.py set-target esp32s3 && idf.py build` (add `-DSDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.debug"` for Debug Suite build).
-  - CI: Push to `dev` (or any non-`main` branch) to trigger [`.github/workflows/debug-suite.yml`](.github/workflows/debug-suite.yml). Append `[skip ci]` to docs-only commits.
+  - CI: Push to `dev` (or any non-`main` branch) to trigger [`.github/workflows/debug-suite.yml`](.github/workflows/debug-suite.yml). Append `[skip ci]` to docs-only commits. Only check that the CI run has started (`gh run list`); do not watch/block until completion.
 
 ---
 
