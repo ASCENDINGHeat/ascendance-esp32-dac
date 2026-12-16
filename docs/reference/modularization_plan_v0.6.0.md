@@ -1,7 +1,7 @@
 # Project ASCENDANCE — Codebase Modularization & Micro-WP Plan (`v0.6.0`)
 
-> **Status:** Draft Architecture & Execution Plan  
-> **Baseline:** `dev` after **WP-0** (Firmware DSP TPT SVF, FMA Harmonics, Tone Control, Auto-Preamp `-18 dB`, `-O2`/240 MHz)  
+> **Status:** Active Architecture & Execution Plan  
+> **Baseline:** `dev` @ `35d19a2` after **WP-0** (Firmware DSP TPT SVF, FMA Harmonics, Tone Control, Auto-Preamp `-18 dB`, `-O2`/240 MHz — CI green)  
 > **Scope:** Broad sweep of all source files `> 500 LOC` across Firmware (`main/`), WebHID (`tools/webhid_tuner/src/`), and Android Companion (`tools/android_companion/`)  
 > **Execution Strategy:** Interleaved per Work Package, sliced into short single-session **Micro-WPs** so autonomous agents and reviewers never wrestle with monoliths or run marathon turns.
 
