@@ -1,8 +1,8 @@
 # Project ASCENDANCE — Session Handover (`v0.6.0` & Debug Suite)
 
-**Last Updated:** 2026-12-16
-**Active Branch:** `dev` (`0ef1acb`, branched from `main` @ `v0.5.3` / `ce39fa7`, synced with `origin/dev`)
-**Latest CI Status:** GitHub Actions run `49771049737` (`0ef1acb` on `dev`, `debug-suite.yml`) — **ALL GREEN** (Firmware ESP-IDF v6.1, WebHID `VITE_DEBUG_SUITE=1`, Android `.debug` APK).
+**Last Updated:** 2026-12-21
+**Active Branch:** `dev` (`8b8e8d1` + local `WP-1b` changes, branched from `main` @ `v0.5.3` / `ce39fa7`)
+**Latest CI Status:** GitHub Actions run `50666824804` (`8b8e8d1` on `dev`, `debug-suite.yml`, `WP-1a`) — **ALL GREEN** (Firmware ESP-IDF v6.1, WebHID `VITE_DEBUG_SUITE=1`, Android `.debug` APK). `WP-1b` verified locally (`clang -O2 -Wall -Wextra -Werror`, `ld -r`, 162-draw OLED line-width audit `0` failures).
 **Hardware Constraint (CRITICAL):** On-board CH340/CH430P USB-UART bridge is **dead**. Firmware is flashed via ESP32-S3 native USB-Serial/JTAG Download Mode (`GPIO 19/20`), and TinyUSB owns `GPIO 19/20` once booted — therefore **HID (`EP 0x02`/`0x82`) is the sole live diagnostic/log channel** (never add USB CDC, which would exhaust ESP32-S3's `1,024 B` shared DWC2 FIFO).
 
 ---
@@ -98,9 +98,9 @@ Implemented single-codebase, backwards- & forwards-compatible **Debug Suite** ac
 Each Micro-WP touches **1 subsystem**, **2–6 files**, keeps every file within `250–450 LOC`, and ends with a deterministic verification gate (full split blueprints in [`docs/reference/modularization_plan_v0.6.0.md`](docs/reference/modularization_plan_v0.6.0.md)):
 
 1. **`WP-0b` *(done — `0ef1acb`, CI `49771049737` green)*:** Split `dsp_core.c` (`2,284` LOC) → `dsp_state.c` (`360`), `dsp_api.c` (`724`), `dsp_rt_kernels.h` (`387`, `static inline` Core 1 hot path), `dsp_rt_pipeline.c` (`808`); split `dsp_biquad.c` (`580` → `419`) + `dsp_curve_preamp.c` (`162`); updated `dsp_internal.h` & `main/CMakeLists.txt`.
-2. **Next Up — `WP-1a` (Firmware UI Split):** Split `ui_oled.c` (`1,016` LOC) → `+ ui_oled_views.c`, `ui_oled_menu.c`; split `main.c` (`985` LOC) → `+ ui_menu_ctrl.c`, `ui_eq_editor.c`.
-3. **`WP-1b` (Firmware OLED 2-Level Menu):** Categorized submenus (`EQ & Presets >`, `Tone & DSP >`, `Output & Sys >`, `Save to DAC *`, `Exit Menu`) + Tone Control items + unsaved `*` dirty badge (`<= 20` chars/line at `x = 2`).
-4. **`WP-2a` (WebHID Core Split + Codec Parity):** Split `hid/protocol.js` & `useAscendanceDevice.js` (thin facade + 4 domain hooks); add `0x0F`/`0xFD` v2 Tone Control & `-18 dB` Auto-Preamp parity.
+2. **`WP-1a` *(done — `8b8e8d1`, CI `50666824804` green)*:** Split `ui_oled.c` (`1,016` → `449` LOC) + `ui_oled_internal.h` (`22`) + `ui_oled_views.c` (`388`) + `ui_oled_menu.c` (`235`); split `main.c` (`985` → `324` LOC) + `ui_ctrl.h` (`30`) + `ui_menu_ctrl.c` (`386`) + `ui_eq_editor.c` (`312`); updated `main/CMakeLists.txt`.
+3. **`WP-1b` *(implemented locally — pending commit/push & CI)*:** 2-level categorized OLED menu (`EQ & Presets >`, `Tone & DSP >`, `Output & Sys >`, `Save to DAC *`, `Exit Menu`) across `ui_oled.h` (`174`), `ui_oled.c` (`471`), `ui_oled_menu.c` (`330`), `ui_menu_ctrl.c` (`483`), `ui_eq_editor.c` (`316`) + `Tone Bass` / `Tone Treble` (`±6.0 dB`, `1.0 dB` steps) + thread-safe unsaved `*` dirty badge; verified `<= 20` chars/line (`162` draws, `0` failures).
+4. **Next Up — `WP-2a` (WebHID Core Split + Codec Parity):** Split `hid/protocol.js` & `useAscendanceDevice.js` (thin facade + 4 domain hooks); add `0x0F`/`0xFD` v2 Tone Control & `-18 dB` Auto-Preamp parity.
 5. **`WP-2b` (WebHID EQ & Tone UI):** Split `BandGrid.jsx` (`+ BandRow.jsx`); add PEQ / 10-Band GEQ (`31 Hz–16 kHz`, `Q=1.41`) switcher, client-side per-band Bypass/Solo, Tone Control card, and inline click-to-edit numeric inputs.
 6. **`WP-2c` (WebHID Workflow QoL):** Unsaved badge, 30-step Undo/Redo + Revert, keyboard shortcuts, auto-reconnect, Local Preset in-place overwrite + push to any slot (1–8), 8-slot JSON backup/restore.
 7. **`WP-3a` (Android Core Split + Codec + BUG-01):** Split `PeqPacketCodec.kt` & `DacViewModel.kt` (thin facade + 3 controllers); add `v0.6.0` Tone Control / `-18 dB` parity, Undo/Redo, and **BUG-01** `Modifier.imePadding()` fix.

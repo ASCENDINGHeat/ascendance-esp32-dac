@@ -18,7 +18,27 @@
 
 static QueueHandle_t s_ctrl_queue = NULL;
 static ui_mode_t s_ui_mode = UI_MODE_PLAYBACK;
+static ui_menu_page_t s_menu_page = MENU_PAGE_ROOT;
 static int s_menu_selection = 0;
+static int s_root_selection = 0;
+
+static int current_menu_item_count(void)
+{
+    switch (s_menu_page) {
+    case MENU_PAGE_EQ:         return MENU_EQ_COUNT;
+    case MENU_PAGE_TONE_DSP:   return MENU_TONE_COUNT;
+    case MENU_PAGE_OUTPUT_SYS: return MENU_SYS_COUNT;
+    case MENU_PAGE_ROOT:
+    default:                   return MENU_ROOT_COUNT;
+    }
+}
+
+static int8_t step_tone_db_x10(int8_t cur)
+{
+    int next = ((cur / 10) * 10) + 10;
+    if (next > 60) next = -60;
+    return (int8_t)next;
+}
 
 void ui_ctrl_update_playback_ui(void)
 {
@@ -74,6 +94,7 @@ static void update_menu_ui(void)
 
     ui_menu_state_t ms;
     memset(&ms, 0, sizeof(ms));
+    ms.page = s_menu_page;
     ms.selected_idx = s_menu_selection;
     snprintf(ms.current_preset, sizeof(ms.current_preset), "%.23s", cur_pname);
     snprintf(ms.current_source, sizeof(ms.current_source), "%.19s", cur_sname);
@@ -93,16 +114,28 @@ static void update_menu_ui(void)
     ms.output_trim_level = pro.output_trim_level;
     ms.subsonic_enabled = pro.subsonic_filter_enabled;
     ms.dynamic_bass_enabled = pro.dynamic_bass_enabled;
+    ms.tone_bass_db_x10 = pro.tone_bass_db_x10;
+    ms.tone_treble_db_x10 = pro.tone_treble_db_x10;
+    ms.has_unsaved_changes = oled_display_is_unsaved_dirty();
     oled_display_update_menu_ex(&ms);
 }
 
 static void enter_menu_mode(void)
 {
     s_ui_mode = UI_MODE_MENU;
+    s_menu_page = MENU_PAGE_ROOT;
     s_menu_selection = 0;
+    s_root_selection = 0;
     oled_display_set_ui_mode(UI_MODE_MENU);
     update_menu_ui();
     ESP_LOGI(TAG, "Entered Main Menu mode.");
+}
+
+static void menu_return_to_root(void)
+{
+    s_menu_page = MENU_PAGE_ROOT;
+    s_menu_selection = s_root_selection;
+    update_menu_ui();
 }
 
 void ui_ctrl_exit_to_playback_mode(void)
@@ -135,6 +168,7 @@ static void handle_playback_event(const control_event_t *evt)
     }
     case CONTROL_EVT_ENC_DOUBLE_CLICK: {
         peq_dsp_save_user_profile_nvs();
+        oled_display_set_unsaved_dirty(false);
         oled_display_show_eq_overlay("Saved to DAC");
         break;
     }
@@ -162,6 +196,7 @@ static void handle_playback_event(const control_event_t *evt)
         oled_playback_view_t next_view = (oled_playback_view_t)((oled_display_get_playback_view() + 1) % OLED_VIEW_COUNT);
         peq_dsp_set_oled_view((uint8_t)next_view);
         oled_display_set_playback_view(next_view);
+        oled_display_set_unsaved_dirty(true);
         static const char *view_labels[OLED_VIEW_COUNT] = { "View: HUD", "View: EQ Curve", "View: VU Meter", "View: Split", "View: Spectrum" };
         oled_display_show_eq_overlay(view_labels[next_view]);
         break;
@@ -181,170 +216,232 @@ static void handle_playback_event(const control_event_t *evt)
     }
 }
 
+static void menu_commit_change(bool inv_curve, bool notify_hid)
+{
+    if (inv_curve) {
+        oled_display_invalidate_curve();
+    }
+    oled_display_set_unsaved_dirty(true);
+    update_menu_ui();
+    if (notify_hid) {
+        webhid_peq_notify_state_changed();
+    }
+}
+
+static void handle_menu_click_root(void)
+{
+    switch (s_menu_selection) {
+    case MENU_ROOT_EQ_PRESETS:
+    case MENU_ROOT_TONE_DSP:
+    case MENU_ROOT_OUTPUT_SYS:
+        s_root_selection = s_menu_selection;
+        s_menu_page = (ui_menu_page_t)(MENU_PAGE_EQ + s_menu_selection);
+        s_menu_selection = 0;
+        update_menu_ui();
+        break;
+    case MENU_ROOT_SAVE_DAC:
+        peq_dsp_save_user_profile_nvs();
+        oled_display_set_unsaved_dirty(false);
+        update_menu_ui();
+        oled_display_show_eq_overlay("Saved to DAC");
+        break;
+    case MENU_ROOT_EXIT:
+        ui_ctrl_exit_to_playback_mode();
+        break;
+    default:
+        break;
+    }
+}
+
+static void handle_menu_click_eq(void)
+{
+    switch (s_menu_selection) {
+    case MENU_EQ_ADJUST:
+        s_ui_mode = UI_MODE_EQ_ADJUST;
+        ui_eq_editor_enter();
+        break;
+    case MENU_EQ_PRESET:
+        peq_dsp_cycle_preset();
+        menu_commit_change(true, false);
+        break;
+    case MENU_EQ_AB_BYPASS:
+        peq_dsp_set_ab_bypass(!peq_dsp_get_ab_bypass());
+        menu_commit_change(true, false);
+        break;
+    case MENU_EQ_PREAMP: {
+        peq_profile_t prof;
+        peq_dsp_get_profile(peq_dsp_get_current_preset(NULL), &prof);
+        float g = prof.preamp_gain_db - 2.0f;
+        if (g < -6.5f) g = 0.0f;
+        peq_dsp_set_preamp(g);
+        menu_commit_change(true, false);
+        break;
+    }
+    case MENU_EQ_AUTO_PREAMP:
+        peq_dsp_set_auto_preamp_enabled(!peq_dsp_is_auto_preamp_enabled());
+        menu_commit_change(true, true);
+        break;
+    case MENU_EQ_BACK:
+        menu_return_to_root();
+        break;
+    default:
+        break;
+    }
+}
+
+static void handle_menu_click_tone_dsp(void)
+{
+    peq_dsp_pro_cfg_t pro;
+    peq_harmonics_cfg_t harm;
+    switch (s_menu_selection) {
+    case MENU_TONE_BASS:
+        peq_dsp_get_pro_cfg(&pro);
+        pro.tone_bass_db_x10 = step_tone_db_x10(pro.tone_bass_db_x10);
+        peq_dsp_set_pro_cfg(&pro);
+        menu_commit_change(true, true);
+        break;
+    case MENU_TONE_TREBLE:
+        peq_dsp_get_pro_cfg(&pro);
+        pro.tone_treble_db_x10 = step_tone_db_x10(pro.tone_treble_db_x10);
+        peq_dsp_set_pro_cfg(&pro);
+        menu_commit_change(true, true);
+        break;
+    case MENU_TONE_BASS_ENH:
+        peq_dsp_get_harmonics_cfg(&harm);
+        harm.bass_enabled = !harm.bass_enabled;
+        peq_dsp_set_harmonics_cfg(&harm);
+        menu_commit_change(false, true);
+        break;
+    case MENU_TONE_EXCITER:
+        peq_dsp_get_harmonics_cfg(&harm);
+        if (!harm.exciter_enabled) {
+            harm.exciter_enabled = true;
+            harm.exciter_mode = PEQ_EXCITER_TUBE;
+        } else if (harm.exciter_mode + 1 < PEQ_EXCITER_MODE_COUNT) {
+            harm.exciter_mode = (peq_exciter_mode_t)(harm.exciter_mode + 1);
+        } else {
+            harm.exciter_enabled = false;
+            harm.exciter_mode = PEQ_EXCITER_TUBE;
+        }
+        peq_dsp_set_harmonics_cfg(&harm);
+        menu_commit_change(false, true);
+        break;
+    case MENU_TONE_DYN_BASS:
+        peq_dsp_get_pro_cfg(&pro);
+        pro.dynamic_bass_enabled = !pro.dynamic_bass_enabled;
+        peq_dsp_set_pro_cfg(&pro);
+        menu_commit_change(false, true);
+        break;
+    case MENU_TONE_LOUDNESS: {
+        peq_loudness_mode_t next_ld = (peq_loudness_mode_t)((peq_dsp_get_loudness_mode() + 1) % PEQ_LOUDNESS_COUNT);
+        peq_dsp_set_loudness_mode(next_ld);
+        menu_commit_change(true, false);
+        break;
+    }
+    case MENU_TONE_CROSSFEED: {
+        peq_mixer_config_t mixer;
+        if (peq_dsp_get_mixer(&mixer) == ESP_OK) {
+            mixer.crossfeed_level = (uint8_t)((mixer.crossfeed_level + 1) % 4);
+            if (mixer.crossfeed_level > 0 && mixer.mode == MIXER_MODE_STEREO) {
+                mixer.mode = MIXER_MODE_CROSSFEED;
+            } else if (mixer.crossfeed_level == 0 && mixer.mode == MIXER_MODE_CROSSFEED) {
+                mixer.mode = MIXER_MODE_STEREO;
+            }
+            peq_dsp_set_mixer(&mixer);
+        }
+        menu_commit_change(false, false);
+        break;
+    }
+    case MENU_TONE_LIMITER:
+        peq_dsp_set_limiter_enabled(!peq_dsp_is_limiter_enabled());
+        menu_commit_change(false, false);
+        break;
+    case MENU_TONE_BACK:
+        menu_return_to_root();
+        break;
+    default:
+        break;
+    }
+}
+
+static void handle_menu_click_output_sys(void)
+{
+    peq_dsp_pro_cfg_t pro;
+    switch (s_menu_selection) {
+    case MENU_SYS_OUT_TRIM:
+        peq_dsp_get_pro_cfg(&pro);
+        pro.output_trim_level = (uint8_t)((pro.output_trim_level + 1U) % 4U);
+        peq_dsp_set_pro_cfg(&pro);
+        menu_commit_change(false, true);
+        break;
+    case MENU_SYS_VOL_TAPER:
+        peq_dsp_get_pro_cfg(&pro);
+        pro.vol_taper_log_enabled = !pro.vol_taper_log_enabled;
+        peq_dsp_set_pro_cfg(&pro);
+        menu_commit_change(false, true);
+        break;
+    case MENU_SYS_SUBSONIC:
+        peq_dsp_get_pro_cfg(&pro);
+        pro.subsonic_filter_enabled = !pro.subsonic_filter_enabled;
+        peq_dsp_set_pro_cfg(&pro);
+        menu_commit_change(false, true);
+        break;
+    case MENU_SYS_OLED_VIEW: {
+        oled_playback_view_t nv = (oled_playback_view_t)((oled_display_get_playback_view() + 1) % OLED_VIEW_COUNT);
+        peq_dsp_set_oled_view((uint8_t)nv);
+        oled_display_set_playback_view(nv);
+        menu_commit_change(false, false);
+        break;
+    }
+    case MENU_SYS_AUDIO_SRC:
+        audio_source_arbiter_cycle();
+        update_menu_ui();
+        break;
+    case MENU_SYS_BACK:
+        menu_return_to_root();
+        break;
+    default:
+        break;
+    }
+}
+
 static void handle_menu_event(const control_event_t *evt)
 {
+    int count = current_menu_item_count();
     switch (evt->type) {
     case CONTROL_EVT_ROTARY_DELTA: {
-        s_menu_selection = (s_menu_selection + evt->value) % MENU_ITEM_COUNT;
-        if (s_menu_selection < 0) s_menu_selection += MENU_ITEM_COUNT;
+        s_menu_selection = (s_menu_selection + evt->value) % count;
+        if (s_menu_selection < 0) s_menu_selection += count;
         update_menu_ui();
         break;
     }
     case CONTROL_EVT_BTN1_CLICK: {
-        ui_ctrl_exit_to_playback_mode();
+        if (s_menu_page != MENU_PAGE_ROOT) {
+            menu_return_to_root();
+        } else {
+            ui_ctrl_exit_to_playback_mode();
+        }
         break;
     }
     case CONTROL_EVT_BTN2_CLICK: {
-        s_menu_selection = (s_menu_selection + 1) % MENU_ITEM_COUNT;
+        s_menu_selection = (s_menu_selection + 1) % count;
         update_menu_ui();
         break;
     }
     case CONTROL_EVT_ENC_CLICK: {
-        switch (s_menu_selection) {
-        case MENU_ITEM_EQ_ADJUST:
-            s_ui_mode = UI_MODE_EQ_ADJUST;
-            ui_eq_editor_enter();
-            break;
-        case MENU_ITEM_EQ_PRESET:
-            peq_dsp_cycle_preset();
-            oled_display_invalidate_curve();
-            update_menu_ui();
-            break;
-        case MENU_ITEM_AB_BYPASS:
-            peq_dsp_set_ab_bypass(!peq_dsp_get_ab_bypass());
-            oled_display_invalidate_curve();
-            update_menu_ui();
-            break;
-        case MENU_ITEM_CROSSFEED: {
-            peq_mixer_config_t mixer;
-            if (peq_dsp_get_mixer(&mixer) == ESP_OK) {
-                mixer.crossfeed_level = (uint8_t)((mixer.crossfeed_level + 1) % 4);
-                if (mixer.crossfeed_level > 0 && mixer.mode == MIXER_MODE_STEREO) {
-                    mixer.mode = MIXER_MODE_CROSSFEED;
-                } else if (mixer.crossfeed_level == 0 && mixer.mode == MIXER_MODE_CROSSFEED) {
-                    mixer.mode = MIXER_MODE_STEREO;
-                }
-                peq_dsp_set_mixer(&mixer);
-            }
-            update_menu_ui();
-            break;
-        }
-        case MENU_ITEM_LOUDNESS: {
-            peq_loudness_mode_t next_ld = (peq_loudness_mode_t)((peq_dsp_get_loudness_mode() + 1) % PEQ_LOUDNESS_COUNT);
-            peq_dsp_set_loudness_mode(next_ld);
-            oled_display_invalidate_curve();
-            update_menu_ui();
-            break;
-        }
-        case MENU_ITEM_LIMITER:
-            peq_dsp_set_limiter_enabled(!peq_dsp_is_limiter_enabled());
-            update_menu_ui();
-            break;
-        case MENU_ITEM_OLED_VIEW: {
-            oled_playback_view_t nv = (oled_playback_view_t)((oled_display_get_playback_view() + 1) % OLED_VIEW_COUNT);
-            peq_dsp_set_oled_view((uint8_t)nv);
-            oled_display_set_playback_view(nv);
-            update_menu_ui();
-            break;
-        }
-        case MENU_ITEM_BASS_ENH: {
-            peq_harmonics_cfg_t harm;
-            peq_dsp_get_harmonics_cfg(&harm);
-            harm.bass_enabled = !harm.bass_enabled;
-            peq_dsp_set_harmonics_cfg(&harm);
-            update_menu_ui();
-            webhid_peq_notify_state_changed();
-            break;
-        }
-        case MENU_ITEM_EXCITER: {
-            peq_harmonics_cfg_t harm;
-            peq_dsp_get_harmonics_cfg(&harm);
-            if (!harm.exciter_enabled) {
-                harm.exciter_enabled = true;
-                harm.exciter_mode = PEQ_EXCITER_TUBE;
-            } else if (harm.exciter_mode == PEQ_EXCITER_TUBE) {
-                harm.exciter_mode = PEQ_EXCITER_TAPE;
-            } else if (harm.exciter_mode == PEQ_EXCITER_TAPE) {
-                harm.exciter_mode = PEQ_EXCITER_AIR;
-            } else {
-                harm.exciter_enabled = false;
-                harm.exciter_mode = PEQ_EXCITER_TUBE;
-            }
-            peq_dsp_set_harmonics_cfg(&harm);
-            update_menu_ui();
-            webhid_peq_notify_state_changed();
-            break;
-        }
-        case MENU_ITEM_PREAMP_GAIN: {
-            peq_profile_t prof;
-            peq_dsp_get_profile(peq_dsp_get_current_preset(NULL), &prof);
-            float g = prof.preamp_gain_db - 2.0f;
-            if (g < -6.5f) g = 0.0f;
-            peq_dsp_set_preamp(g);
-            oled_display_invalidate_curve();
-            update_menu_ui();
-            break;
-        }
-        case MENU_ITEM_AUTO_PREAMP:
-            peq_dsp_set_auto_preamp_enabled(!peq_dsp_is_auto_preamp_enabled());
-            oled_display_invalidate_curve();
-            update_menu_ui();
-            webhid_peq_notify_state_changed();
-            break;
-        case MENU_ITEM_VOL_TAPER: {
-            peq_dsp_pro_cfg_t pro;
-            peq_dsp_get_pro_cfg(&pro);
-            pro.vol_taper_log_enabled = !pro.vol_taper_log_enabled;
-            peq_dsp_set_pro_cfg(&pro);
-            update_menu_ui();
-            webhid_peq_notify_state_changed();
-            break;
-        }
-        case MENU_ITEM_OUTPUT_TRIM: {
-            peq_dsp_pro_cfg_t pro;
-            peq_dsp_get_pro_cfg(&pro);
-            pro.output_trim_level = (uint8_t)((pro.output_trim_level + 1U) % 4U);
-            peq_dsp_set_pro_cfg(&pro);
-            update_menu_ui();
-            webhid_peq_notify_state_changed();
-            break;
-        }
-        case MENU_ITEM_SUBSONIC: {
-            peq_dsp_pro_cfg_t pro;
-            peq_dsp_get_pro_cfg(&pro);
-            pro.subsonic_filter_enabled = !pro.subsonic_filter_enabled;
-            peq_dsp_set_pro_cfg(&pro);
-            update_menu_ui();
-            webhid_peq_notify_state_changed();
-            break;
-        }
-        case MENU_ITEM_DYN_BASS: {
-            peq_dsp_pro_cfg_t pro;
-            peq_dsp_get_pro_cfg(&pro);
-            pro.dynamic_bass_enabled = !pro.dynamic_bass_enabled;
-            peq_dsp_set_pro_cfg(&pro);
-            update_menu_ui();
-            webhid_peq_notify_state_changed();
-            break;
-        }
-        case MENU_ITEM_AUDIO_SOURCE:
-            audio_source_arbiter_cycle();
-            update_menu_ui();
-            break;
-        case MENU_ITEM_SAVE_NVS:
-            peq_dsp_save_user_profile_nvs();
-            oled_display_show_eq_overlay("Saved to DAC");
-            break;
-        case MENU_ITEM_EXIT:
-            ui_ctrl_exit_to_playback_mode();
-            break;
-        default:
-            break;
+        switch (s_menu_page) {
+        case MENU_PAGE_EQ:         handle_menu_click_eq(); break;
+        case MENU_PAGE_TONE_DSP:   handle_menu_click_tone_dsp(); break;
+        case MENU_PAGE_OUTPUT_SYS: handle_menu_click_output_sys(); break;
+        case MENU_PAGE_ROOT:
+        default:                   handle_menu_click_root(); break;
         }
         break;
     }
     case CONTROL_EVT_ENC_LONG_PRESS: {
         peq_dsp_save_user_profile_nvs();
+        oled_display_set_unsaved_dirty(false);
+        update_menu_ui();
         oled_display_show_eq_overlay("Saved to DAC");
         break;
     }

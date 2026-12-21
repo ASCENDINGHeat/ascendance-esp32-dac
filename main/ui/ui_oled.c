@@ -31,6 +31,7 @@ static char s_overlay_eq_name[24] = {0};
 
 /* Dirty flag for PEQ curve cache owned by ui_oled_views.c */
 static bool s_curve_dirty = true;
+static bool s_unsaved_dirty = false;
 
 /* Burn-in / Activity / Power state */
 static TickType_t s_last_activity_tick = 0;
@@ -446,4 +447,25 @@ void oled_display_invalidate_curve(void)
     xSemaphoreTake(s_ui_mutex, portMAX_DELAY);
     s_curve_dirty = true;
     xSemaphoreGive(s_ui_mutex);
+}
+
+void oled_display_set_unsaved_dirty(bool dirty)
+{
+    if (!s_ui_mutex) {
+        s_unsaved_dirty = dirty;
+        return;
+    }
+    xSemaphoreTake(s_ui_mutex, portMAX_DELAY);
+    s_unsaved_dirty = dirty;
+    s_current_menu_state.has_unsaved_changes = dirty;
+    xSemaphoreGive(s_ui_mutex);
+}
+
+bool oled_display_is_unsaved_dirty(void)
+{
+    if (!s_ui_mutex) return s_unsaved_dirty;
+    xSemaphoreTake(s_ui_mutex, portMAX_DELAY);
+    bool dirty = s_unsaved_dirty;
+    xSemaphoreGive(s_ui_mutex);
+    return dirty;
 }

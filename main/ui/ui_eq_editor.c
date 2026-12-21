@@ -38,6 +38,7 @@ static void trigger_eq_saved_notification(void)
 {
     peq_preset_id_t active_id = peq_dsp_get_current_preset(NULL);
     peq_dsp_save_user_profile_nvs();
+    oled_display_set_unsaved_dirty(false);
     peq_dsp_get_profile(active_id, &s_revert_profile_snapshot);
     s_eq_adjust_state.saved_notification = true;
     s_saved_popup_ticks = 15;
@@ -73,6 +74,7 @@ static void eq_editor_add_band(void)
         };
         peq_dsp_update_user_band(new_idx, &new_b);
         peq_dsp_set_band_count(new_idx + 1);
+        oled_display_set_unsaved_dirty(true);
 
         s_eq_adjust_state.active_band = new_idx;
         s_eq_adjust_state.num_bands = new_idx + 1;
@@ -95,6 +97,7 @@ static void eq_editor_remove_band(void)
         }
         int new_total = prof.num_bands - 1;
         peq_dsp_set_band_count(new_total);
+        oled_display_set_unsaved_dirty(true);
 
         if (act >= new_total) {
             act = new_total - 1;
@@ -114,6 +117,7 @@ static void eq_adjust_apply_band_edit(bool promote_bypass_to_peaking)
     }
     s_eq_adjust_state.band.enabled = true;
     peq_dsp_update_user_band(s_eq_adjust_state.active_band, &s_eq_adjust_state.band);
+    oled_display_set_unsaved_dirty(true);
     oled_display_update_eq_adjust(&s_eq_adjust_state);
 }
 

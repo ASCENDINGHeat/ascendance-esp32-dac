@@ -5,78 +5,166 @@
 #include <string.h>
 #include <math.h>
 
-static void format_menu_item_label(int item_idx, const ui_menu_state_t *m, char *buf, size_t sz)
+static int menu_page_item_count(ui_menu_page_t page)
+{
+    switch (page) {
+    case MENU_PAGE_EQ:         return MENU_EQ_COUNT;
+    case MENU_PAGE_TONE_DSP:   return MENU_TONE_COUNT;
+    case MENU_PAGE_OUTPUT_SYS: return MENU_SYS_COUNT;
+    case MENU_PAGE_ROOT:
+    default:                   return MENU_ROOT_COUNT;
+    }
+}
+
+static const char *menu_page_title(ui_menu_page_t page)
+{
+    switch (page) {
+    case MENU_PAGE_EQ:         return "< EQ & PRESETS >";
+    case MENU_PAGE_TONE_DSP:   return "< TONE & DSP >";
+    case MENU_PAGE_OUTPUT_SYS: return "< OUTPUT & SYS >";
+    case MENU_PAGE_ROOT:
+    default:                   return "== MAIN MENU ==";
+    }
+}
+
+static void format_signed_db_x10(int8_t db_x10, char *out, size_t sz)
+{
+    if (db_x10 == 0) {
+        snprintf(out, sz, "0.0dB");
+    } else {
+        int mag = (db_x10 < 0) ? -db_x10 : db_x10;
+        snprintf(out, sz, "%c%d.%ddB", (db_x10 > 0) ? '+' : '-', mag / 10, mag % 10);
+    }
+}
+
+static void format_menu_item_label(ui_menu_page_t page, int item_idx, const ui_menu_state_t *m, char *buf, size_t sz)
 {
     static const char *const k_xf_names[4]   = { "Off", "CM", "JM", "JM+" };
     static const char *const k_loud_names[3] = { "Off", "Mild", "Full" };
     static const char *const k_view_names[5] = { "Classic", "Curve", "VU", "Split", "Spectrum" };
     static const char *const k_exc_names[PEQ_EXCITER_MODE_COUNT] = { "Tube", "Tape", "Air" };
+    static const char *const k_trim_names[4] = { "0dB", "-6dB", "-12dB", "-18dB" };
 
-    int num = item_idx + 1;
-    switch (item_idx) {
-    case MENU_ITEM_EQ_ADJUST:
-        snprintf(buf, sz, "%d. Live EQ Adjust", num);
+    switch (page) {
+    case MENU_PAGE_ROOT:
+        switch (item_idx) {
+        case MENU_ROOT_EQ_PRESETS:
+            snprintf(buf, sz, "EQ & Presets       >");
+            break;
+        case MENU_ROOT_TONE_DSP:
+            snprintf(buf, sz, "Tone & DSP         >");
+            break;
+        case MENU_ROOT_OUTPUT_SYS:
+            snprintf(buf, sz, "Output & Sys       >");
+            break;
+        case MENU_ROOT_SAVE_DAC:
+            snprintf(buf, sz, "%s", m->has_unsaved_changes ? "Save to DAC *" : "Save to DAC");
+            break;
+        case MENU_ROOT_EXIT:
+            snprintf(buf, sz, "Exit Menu");
+            break;
+        default:
+            snprintf(buf, sz, " ");
+            break;
+        }
         break;
-    case MENU_ITEM_EQ_PRESET:
-        snprintf(buf, sz, "%d. Slot:%.12s", num,
-                 m->current_preset[0] ? m->current_preset : "Slot 1");
+
+    case MENU_PAGE_EQ:
+        switch (item_idx) {
+        case MENU_EQ_ADJUST:
+            snprintf(buf, sz, "Live EQ Adjust     >");
+            break;
+        case MENU_EQ_PRESET:
+            snprintf(buf, sz, "Slot:%.15s", m->current_preset[0] ? m->current_preset : "Slot 1");
+            break;
+        case MENU_EQ_AB_BYPASS:
+            snprintf(buf, sz, "A/B:%s", m->ab_bypass ? "Bypass" : "Active");
+            break;
+        case MENU_EQ_PREAMP:
+            snprintf(buf, sz, "Preamp:%.1fdB", m->preamp_gain_db);
+            break;
+        case MENU_EQ_AUTO_PREAMP:
+            snprintf(buf, sz, "AutoPreamp:%s", m->auto_preamp_enabled ? "On" : "Off");
+            break;
+        case MENU_EQ_BACK:
+            snprintf(buf, sz, "< Back");
+            break;
+        default:
+            snprintf(buf, sz, " ");
+            break;
+        }
         break;
-    case MENU_ITEM_AB_BYPASS:
-        snprintf(buf, sz, "%d. A/B:%s", num, m->ab_bypass ? "Bypass" : "Active");
-        break;
-    case MENU_ITEM_CROSSFEED:
-        snprintf(buf, sz, "%d. Crossfeed:%s", num,
-                 k_xf_names[(m->crossfeed_level < 4) ? m->crossfeed_level : 0]);
-        break;
-    case MENU_ITEM_LOUDNESS:
-        snprintf(buf, sz, "%d. Loudness:%s", num,
-                 k_loud_names[(m->loudness_mode < 3) ? m->loudness_mode : 0]);
-        break;
-    case MENU_ITEM_LIMITER:
-        snprintf(buf, sz, "%d. Limiter:%s", num, m->limiter_enabled ? "On" : "Off");
-        break;
-    case MENU_ITEM_OLED_VIEW:
-        snprintf(buf, sz, "%d. View:%s", num,
-                 k_view_names[(m->oled_view < 5) ? m->oled_view : 0]);
-        break;
-    case MENU_ITEM_BASS_ENH:
-        snprintf(buf, sz, "%d. Bass Enh:%s", num, m->bass_enabled ? "On" : "Off");
-        break;
-    case MENU_ITEM_EXCITER:
-        snprintf(buf, sz, "%d. Exciter:%s", num,
-                 m->exciter_enabled ? k_exc_names[(m->exciter_mode < PEQ_EXCITER_MODE_COUNT) ? m->exciter_mode : 0] : "Off");
-        break;
-    case MENU_ITEM_PREAMP_GAIN:
-        snprintf(buf, sz, "%d. Preamp:%.1fdB", num, m->preamp_gain_db);
-        break;
-    case MENU_ITEM_AUTO_PREAMP:
-        snprintf(buf, sz, "%d. AutoPreamp:%s", num, m->auto_preamp_enabled ? "On" : "Off");
-        break;
-    case MENU_ITEM_VOL_TAPER:
-        snprintf(buf, sz, "%d. VolTaper:%s", num, m->vol_taper_log ? "Log" : "Std");
-        break;
-    case MENU_ITEM_OUTPUT_TRIM: {
-        static const char *const k_trim_names[4] = { "0dB", "-6dB", "-12dB", "-18dB" };
-        snprintf(buf, sz, "%d. OutTrim:%s", num,
-                 k_trim_names[(m->output_trim_level < 4) ? m->output_trim_level : 0]);
+
+    case MENU_PAGE_TONE_DSP: {
+        char db_str[10];
+        switch (item_idx) {
+        case MENU_TONE_BASS:
+            format_signed_db_x10(m->tone_bass_db_x10, db_str, sizeof(db_str));
+            snprintf(buf, sz, "Tone Bass:%s", db_str);
+            break;
+        case MENU_TONE_TREBLE:
+            format_signed_db_x10(m->tone_treble_db_x10, db_str, sizeof(db_str));
+            snprintf(buf, sz, "Tone Treble:%s", db_str);
+            break;
+        case MENU_TONE_BASS_ENH:
+            snprintf(buf, sz, "Bass Enh:%s", m->bass_enabled ? "On" : "Off");
+            break;
+        case MENU_TONE_EXCITER:
+            snprintf(buf, sz, "Exciter:%s",
+                     m->exciter_enabled ? k_exc_names[(m->exciter_mode < PEQ_EXCITER_MODE_COUNT) ? m->exciter_mode : 0] : "Off");
+            break;
+        case MENU_TONE_DYN_BASS:
+            snprintf(buf, sz, "Dyn Bass:%s", m->dynamic_bass_enabled ? "On" : "Off");
+            break;
+        case MENU_TONE_LOUDNESS:
+            snprintf(buf, sz, "Loudness:%s",
+                     k_loud_names[(m->loudness_mode < 3) ? m->loudness_mode : 0]);
+            break;
+        case MENU_TONE_CROSSFEED:
+            snprintf(buf, sz, "Crossfeed:%s",
+                     k_xf_names[(m->crossfeed_level < 4) ? m->crossfeed_level : 0]);
+            break;
+        case MENU_TONE_LIMITER:
+            snprintf(buf, sz, "Limiter:%s", m->limiter_enabled ? "On" : "Off");
+            break;
+        case MENU_TONE_BACK:
+            snprintf(buf, sz, "< Back");
+            break;
+        default:
+            snprintf(buf, sz, " ");
+            break;
+        }
         break;
     }
-    case MENU_ITEM_SUBSONIC:
-        snprintf(buf, sz, "%d. Subsonic:%s", num, m->subsonic_enabled ? "On" : "Off");
+
+    case MENU_PAGE_OUTPUT_SYS:
+        switch (item_idx) {
+        case MENU_SYS_OUT_TRIM:
+            snprintf(buf, sz, "Out Trim:%s",
+                     k_trim_names[(m->output_trim_level < 4) ? m->output_trim_level : 0]);
+            break;
+        case MENU_SYS_VOL_TAPER:
+            snprintf(buf, sz, "Vol Taper:%s", m->vol_taper_log ? "Log" : "Std");
+            break;
+        case MENU_SYS_SUBSONIC:
+            snprintf(buf, sz, "Subsonic:%s", m->subsonic_enabled ? "On" : "Off");
+            break;
+        case MENU_SYS_OLED_VIEW:
+            snprintf(buf, sz, "OLED View:%s",
+                     k_view_names[(m->oled_view < 5) ? m->oled_view : 0]);
+            break;
+        case MENU_SYS_AUDIO_SRC:
+            snprintf(buf, sz, "Input:%.14s", m->current_source[0] ? m->current_source : "USB DAC");
+            break;
+        case MENU_SYS_BACK:
+            snprintf(buf, sz, "< Back");
+            break;
+        default:
+            snprintf(buf, sz, " ");
+            break;
+        }
         break;
-    case MENU_ITEM_DYN_BASS:
-        snprintf(buf, sz, "%d. DynBass:%s", num, m->dynamic_bass_enabled ? "On" : "Off");
-        break;
-    case MENU_ITEM_AUDIO_SOURCE:
-        snprintf(buf, sz, "%d. Input:%.10s", num,
-                 m->current_source[0] ? m->current_source : "USB DAC");
-        break;
-    case MENU_ITEM_SAVE_NVS:
-        snprintf(buf, sz, "%d. Save to DAC", num);
-        break;
-    case MENU_ITEM_EXIT:
-        snprintf(buf, sz, "%d. Exit Menu", num);
-        break;
+
     default:
         snprintf(buf, sz, " ");
         break;
@@ -90,25 +178,30 @@ void ui_oled_render_menu_screen(void)
 
     oled_clear();
 
-    // 1. Header (y: 0..9)
-    oled_draw_string(18, 0, "== MAIN MENU ==", false);
+    // 1. Header (y: 0..9) — centered title (<= 16 chars)
+    const char *title = menu_page_title(menu.page);
+    int title_w = (int)strlen(title) * 6;
+    int title_x = (OLED_WIDTH - title_w) / 2;
+    if (title_x < 0) title_x = 0;
+    oled_draw_string(title_x, 0, title, false);
     oled_draw_hline(0, 10, OLED_WIDTH, true);
 
-    // 2. Menu items (Visible window of 4 items)
+    // 2. Menu items (Visible window of 4 items, all <= 20 chars at x = 2)
+    int item_count = menu_page_item_count(menu.page);
     int top_idx = 0;
-    if (menu.selected_idx >= 3) {
+    if (item_count > 4 && menu.selected_idx >= 3) {
         top_idx = menu.selected_idx - 2;
-        if (top_idx > MENU_ITEM_COUNT - 4) {
-            top_idx = MENU_ITEM_COUNT - 4;
+        if (top_idx > item_count - 4) {
+            top_idx = item_count - 4;
         }
     }
 
     char line_buf[32];
     for (int i = 0; i < 4; i++) {
         int item_idx = top_idx + i;
-        if (item_idx >= MENU_ITEM_COUNT) break;
+        if (item_idx >= item_count) break;
 
-        format_menu_item_label(item_idx, &menu, line_buf, sizeof(line_buf));
+        format_menu_item_label(menu.page, item_idx, &menu, line_buf, sizeof(line_buf));
 
         bool is_selected = (item_idx == menu.selected_idx);
         int y_pos = 13 + (i * 9);
@@ -120,9 +213,11 @@ void ui_oled_render_menu_screen(void)
         }
     }
 
-    // 3. Footer (y: 52..63)
+    // 3. Footer (y: 52..63) — <= 19 chars at x = 2
     oled_draw_hline(0, 50, OLED_WIDTH, true);
-    oled_draw_string(2, 54, "Turn:Move  Click:OK", false);
+    oled_draw_string(2, 54,
+                     (menu.page == MENU_PAGE_ROOT) ? "Turn:Move  Click:OK" : "B1:Back    Click:OK",
+                     false);
 
     oled_flush();
 }

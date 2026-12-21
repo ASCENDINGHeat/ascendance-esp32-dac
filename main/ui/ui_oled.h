@@ -26,26 +26,54 @@ typedef enum {
 } oled_playback_view_t;
 
 typedef enum {
-    MENU_ITEM_EQ_ADJUST = 0,
-    MENU_ITEM_EQ_PRESET,
-    MENU_ITEM_AB_BYPASS,
-    MENU_ITEM_CROSSFEED,
-    MENU_ITEM_LOUDNESS,
-    MENU_ITEM_LIMITER,
-    MENU_ITEM_OLED_VIEW,
-    MENU_ITEM_BASS_ENH,
-    MENU_ITEM_EXCITER,
-    MENU_ITEM_PREAMP_GAIN,
-    MENU_ITEM_AUTO_PREAMP,
-    MENU_ITEM_VOL_TAPER,
-    MENU_ITEM_OUTPUT_TRIM,
-    MENU_ITEM_SUBSONIC,
-    MENU_ITEM_DYN_BASS,
-    MENU_ITEM_AUDIO_SOURCE,
-    MENU_ITEM_SAVE_NVS,
-    MENU_ITEM_EXIT,
-    MENU_ITEM_COUNT
-} menu_item_id_t;
+    MENU_PAGE_ROOT = 0,
+    MENU_PAGE_EQ,
+    MENU_PAGE_TONE_DSP,
+    MENU_PAGE_OUTPUT_SYS,
+    MENU_PAGE_COUNT
+} ui_menu_page_t;
+
+typedef enum {
+    MENU_ROOT_EQ_PRESETS = 0,
+    MENU_ROOT_TONE_DSP,
+    MENU_ROOT_OUTPUT_SYS,
+    MENU_ROOT_SAVE_DAC,
+    MENU_ROOT_EXIT,
+    MENU_ROOT_COUNT
+} menu_root_item_t;
+
+typedef enum {
+    MENU_EQ_ADJUST = 0,
+    MENU_EQ_PRESET,
+    MENU_EQ_AB_BYPASS,
+    MENU_EQ_PREAMP,
+    MENU_EQ_AUTO_PREAMP,
+    MENU_EQ_BACK,
+    MENU_EQ_COUNT
+} menu_eq_item_t;
+
+typedef enum {
+    MENU_TONE_BASS = 0,
+    MENU_TONE_TREBLE,
+    MENU_TONE_BASS_ENH,
+    MENU_TONE_EXCITER,
+    MENU_TONE_DYN_BASS,
+    MENU_TONE_LOUDNESS,
+    MENU_TONE_CROSSFEED,
+    MENU_TONE_LIMITER,
+    MENU_TONE_BACK,
+    MENU_TONE_COUNT
+} menu_tone_item_t;
+
+typedef enum {
+    MENU_SYS_OUT_TRIM = 0,
+    MENU_SYS_VOL_TAPER,
+    MENU_SYS_SUBSONIC,
+    MENU_SYS_OLED_VIEW,
+    MENU_SYS_AUDIO_SRC,
+    MENU_SYS_BACK,
+    MENU_SYS_COUNT
+} menu_sys_item_t;
 
 typedef enum {
     EQ_CURSOR_BAND = 0,
@@ -70,6 +98,7 @@ typedef enum {
 } eq_cursor_pos_t;
 
 typedef struct {
+    ui_menu_page_t page;
     int   selected_idx;
     char  current_preset[24];
     char  current_source[20];
@@ -87,6 +116,9 @@ typedef struct {
     uint8_t output_trim_level;
     bool  subsonic_enabled;
     bool  dynamic_bass_enabled;
+    int8_t tone_bass_db_x10;
+    int8_t tone_treble_db_x10;
+    bool  has_unsaved_changes;
 } ui_menu_state_t;
 
 typedef struct {
@@ -130,6 +162,8 @@ void oled_display_update_eq_adjust(const ui_eq_adjust_state_t *eq_state);
 void oled_display_set_playback_view(oled_playback_view_t view);
 oled_playback_view_t oled_display_get_playback_view(void);
 void oled_display_invalidate_curve(void);
+void oled_display_set_unsaved_dirty(bool dirty);
+bool oled_display_is_unsaved_dirty(void);
 void oled_display_notify_activity(void);
 void oled_display_set_dim_sec(uint16_t dim_sec);
 void oled_display_sleep(void);
