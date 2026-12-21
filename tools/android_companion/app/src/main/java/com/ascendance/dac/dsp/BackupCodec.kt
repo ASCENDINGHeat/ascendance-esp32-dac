@@ -10,6 +10,9 @@ import com.ascendance.dac.usb.PeqPacketCodec
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.decodeFromJsonElement
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -97,8 +100,34 @@ object BackupCodec {
         return json.encodeToString(payload)
     }
 
+    private fun normalizeCrossPlatformKeys(root: JsonElement): JsonElement {
+        if (root !is JsonObject) return root
+        val globalEl = root["global"] as? JsonObject ?: return root
+        val globalMap = globalEl.toMutableMap()
+        (globalEl["harmonics"] as? JsonObject)?.let { harm ->
+            val m = harm.toMutableMap()
+            if ("bassAmountPct" !in m && "bassAmount" in m) m["bassAmountPct"] = m.getValue("bassAmount")
+            if ("bassFreqHz" !in m && "bassFreq" in m) m["bassFreqHz"] = m.getValue("bassFreq")
+            if ("exciterAmountPct" !in m && "exciterAmount" in m) m["exciterAmountPct"] = m.getValue("exciterAmount")
+            if ("exciterFreqHz" !in m && "exciterFreq" in m) m["exciterFreqHz"] = m.getValue("exciterFreq")
+            globalMap["harmonics"] = JsonObject(m)
+        }
+        (globalEl["dspPro"] as? JsonObject)?.let { pro ->
+            val m = pro.toMutableMap()
+            if ("dynamicBassAmountPct" !in m && "dynamicBassAmount" in m) {
+                m["dynamicBassAmountPct"] = m.getValue("dynamicBassAmount")
+            }
+            globalMap["dspPro"] = JsonObject(m)
+        }
+        val rootMap = root.toMutableMap()
+        rootMap["global"] = JsonObject(globalMap)
+        return JsonObject(rootMap)
+    }
+
     fun decodeFullBackup(rawText: String): FullBackupJson {
-        val parsed = json.decodeFromString<FullBackupJson>(rawText)
+        val parsed = json.decodeFromJsonElement<FullBackupJson>(
+            normalizeCrossPlatformKeys(json.parseToJsonElement(rawText))
+        )
         require(parsed.slots.isNotEmpty()) { "No valid preset slots found in backup file." }
         val sanitizedSlots = parsed.slots.take(DspDefaults.USER_SLOT_COUNT).mapIndexed { idx, s ->
             val safeLeft = s.leftBands.take(DspDefaults.MAX_BANDS).map { it.clamped() }

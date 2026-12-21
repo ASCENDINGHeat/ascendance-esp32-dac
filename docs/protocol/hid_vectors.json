@@ -1,5 +1,5 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "description": "Canonical 64-byte USB HID (magic 0x4551 LE) golden test vectors shared by ESP32-S3 firmware, React WebHID Tuner (Vitest), and Android Companion (JUnit).",
   "vectors": {
     "setHarmonicsTape": {
@@ -22,10 +22,20 @@
       "description": "All 5 DSP Pro flags + Output Trim=2 (-12 dB -> bits 5..6 = 2 -> 0x5F), Dynamic Bass 65% (0x41), OLED View=4",
       "prefixHex": "51450F5F4104"
     },
+    "setDspProTone": {
+      "cmd": "0x0F",
+      "description": "v0.6.0 Tone Control: tpdf|log|autoPreamp|trim=1|toneValid(0x80) = 0xB5, Dynamic Bass 40% (0x28), OLED View=0xFF (no change), bytes 12..13 = +3.5 dB Bass (0x23) / -4.5 dB Treble (0xD3)",
+      "prefixHex": "51450FB528FF00000000000023D3"
+    },
     "extStateV050": {
       "cmd": "0xFD",
       "description": "0xFD telemetry: Slot 1, View=3 (overridden to 4 by byte 43), AutoPreamp=-4.2 dB (byte 39=42), DSP Pro v1 (bytes 40..43 = 01 1D 48 04)",
       "fullHex": "51450B FD 01 41 0000 0000 0000 53747564696F00000000000000000000 0000 0001 07 3C 23 5A00 9411 2A 01 1D 48 04 0000000000000000000000000000000000000000"
+    },
+    "extStateV060": {
+      "cmd": "0xFD",
+      "description": "0xFD v0.6.0 schema v2 telemetry: Slot 2 ('Harman'), AutoPreamp=-18.0 dB (byte 39=0xB4), DSP Pro v2 (bytes 40..45 = 02 35 28 02 23 D3 -> trim=1, dynBass=40%, view=2, Bass=+3.5 dB, Treble=-4.5 dB)",
+      "fullHex": "51450B FD 02 41 0A00 3C00 0000 4861726D616E00000000000000000000 0000 0001 07 3C 23 5A00 9411 B4 02 35 28 02 23 D3 000000000000000000000000000000000000"
     }
   }
 }

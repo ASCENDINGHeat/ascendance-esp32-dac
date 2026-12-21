@@ -543,6 +543,23 @@ describe('WebHID Tuner DSP, Protocol & Parsers', () => {
     const proTrimExp = hexToBytes(spec.vectors.setDspProTrim.prefixHex);
     expect(Array.from(proTrim.slice(0, proTrimExp.length))).toEqual(Array.from(proTrimExp));
 
+    const proTone = encodeSetDspPro(
+      {
+        tpdfDitherEnabled: true,
+        subsonicFilterEnabled: false,
+        volTaperLogEnabled: true,
+        dynamicBassEnabled: false,
+        dynamicBassAmount: 40,
+        autoPreampEnabled: true,
+        outputTrimLevel: 1,
+        toneBassDb: 3.5,
+        toneTrebleDb: -4.5,
+      },
+      0xff
+    );
+    const proToneExp = hexToBytes(spec.vectors.setDspProTone.prefixHex);
+    expect(Array.from(proTone.slice(0, proToneExp.length))).toEqual(Array.from(proToneExp));
+
     const extBytes = hexToBytes(spec.vectors.extStateV050.fullHex);
     expect(extBytes.length).toBe(64);
     const ext = decodeInputReport(new DataView(extBytes.buffer));
@@ -554,6 +571,65 @@ describe('WebHID Tuner DSP, Protocol & Parsers', () => {
     expect(ext.dspPro.dynamicBassAmount).toBe(72);
     expect(ext.dspPro.outputTrimLevel).toBe(0);
     expect(ext.harmonics.exciterFreq).toBe(4500);
+
+    const extV060Bytes = hexToBytes(spec.vectors.extStateV060.fullHex);
+    expect(extV060Bytes.length).toBe(64);
+    const extV060 = decodeInputReport(new DataView(extV060Bytes.buffer));
+    expect(extV060.kind).toBe('extState');
+    expect(extV060.slotIdx).toBe(2);
+    expect(extV060.slotName).toBe('Harman');
+    expect(extV060.dynamics.oledView).toBe(2);
+    expect(extV060.dynamics.autoPreampDb).toBeCloseTo(-18.0, 2);
+    expect(extV060.dspPro.dynamicBassAmount).toBe(40);
+    expect(extV060.dspPro.outputTrimLevel).toBe(1);
+    expect(extV060.dspPro.toneBassDb).toBeCloseTo(3.5, 2);
+    expect(extV060.dspPro.toneTrebleDb).toBeCloseTo(-4.5, 2);
+
+    // Shared 8-slot backup schema parity (docs/protocol/backup_v1_sample.json)
+    const backupSamplePath = path.resolve(process.cwd(), '../../docs/protocol/backup_v1_sample.json');
+    const parsedSample = parseFullBackupJson(fs.readFileSync(backupSamplePath, 'utf8'));
+    expect(parsedSample.kind).toBe('fullBackup');
+    expect(parsedSample.activeSlotIdx).toBe(1);
+    expect(parsedSample.slots).toHaveLength(2);
+    expect(parsedSample.slots[0].name).toBe('HD 600');
+    expect(isGeqBandLayout(parsedSample.slots[1].leftBands)).toBe(true);
+    expect(parsedSample.global.harmonics.bassAmount).toBe(55);
+    expect(parsedSample.global.harmonics.exciterFreq).toBe(4500);
+    expect(parsedSample.global.dspPro.dynamicBassAmount).toBe(60);
+    expect(parsedSample.global.dspPro.toneBassDb).toBeCloseTo(2.5, 2);
+    expect(parsedSample.global.dspPro.toneTrebleDb).toBeCloseTo(-1.5, 2);
+
+    // Android-keyed field aliases (*Pct / *Hz) normalize cleanly in WebHID
+    const androidKeyed = parseFullBackupJson(
+      JSON.stringify({
+        schema: BACKUP_SCHEMA_V1,
+        version: 3,
+        activeSlotIdx: 0,
+        global: {
+          harmonics: {
+            bassEnabled: true,
+            bassAmountPct: 68,
+            bassFreqHz: 95,
+            exciterEnabled: true,
+            exciterMode: 2,
+            exciterAmountPct: 44,
+            exciterFreqHz: 5200,
+          },
+          dspPro: {
+            dynamicBassEnabled: true,
+            dynamicBassAmountPct: 77,
+            toneBassDb: 1.5,
+            toneTrebleDb: -2.0,
+          },
+        },
+        slots: [{ slotIdx: 0, name: 'Android', leftBands: createDefaultBands(3) }],
+      })
+    );
+    expect(androidKeyed.global.harmonics.bassAmount).toBe(68);
+    expect(androidKeyed.global.harmonics.bassFreq).toBe(95);
+    expect(androidKeyed.global.harmonics.exciterAmount).toBe(44);
+    expect(androidKeyed.global.harmonics.exciterFreq).toBe(5200);
+    expect(androidKeyed.global.dspPro.dynamicBassAmount).toBe(77);
   });
 
   it('encodes remaining HID commands (0x01, 0x03..0x0C, 0x0D, 0x13, 0x14 clear) and truncates UTF-8 slot names cleanly', () => {

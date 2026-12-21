@@ -460,6 +460,24 @@ class PeqPacketCodecTest {
         )
         assertArrayEquals(proTrimExp, proTrimPkt.copyOfRange(0, proTrimExp.size))
 
+        val proToneExp = extractHex("setDspProTone", "prefixHex")
+        val proTonePkt = PeqPacketCodec.buildSetDspPro(
+            DspProConfig(
+                tpdfDitherEnabled = true,
+                subsonicFilterEnabled = false,
+                volTaperLogEnabled = true,
+                dynamicBassEnabled = false,
+                dynamicBassAmountPct = 40,
+                autoPreampEnabled = true,
+                outputTrimLevel = 1,
+                toneBassDb = 3.5f,
+                toneTrebleDb = -4.5f
+            ),
+            oledViewOverride = 0xFF,
+            includeTone = true
+        )
+        assertArrayEquals(proToneExp, proTonePkt.copyOfRange(0, proToneExp.size))
+
         val extRaw = extractHex("extStateV050", "fullHex")
         assertEquals(64, extRaw.size)
         val extMsg = PeqPacketCodec.parseReport(extRaw) as? HidIncomingMessage.ExtendedStateReport
@@ -471,6 +489,37 @@ class PeqPacketCodecTest {
         assertEquals(72, extMsg.dspPro.dynamicBassAmountPct)
         assertEquals(0, extMsg.dspPro.outputTrimLevel)
         assertEquals(4500, extMsg.harmonics.exciterFreqHz)
+
+        val extV060Raw = extractHex("extStateV060", "fullHex")
+        assertEquals(64, extV060Raw.size)
+        val extV060 = PeqPacketCodec.parseReport(extV060Raw) as? HidIncomingMessage.ExtendedStateReport
+        assertNotNull(extV060)
+        assertEquals(2, extV060!!.activeSlot)
+        assertEquals("Harman", extV060.slotName)
+        assertEquals(2, extV060.dynamics.oledView)
+        assertEquals(-18.0f, extV060.dynamics.autoPreampDb, 0.01f)
+        assertEquals(40, extV060.dspPro.dynamicBassAmountPct)
+        assertEquals(1, extV060.dspPro.outputTrimLevel)
+        assertEquals(3.5f, extV060.dspPro.toneBassDb, 0.01f)
+        assertEquals(-4.5f, extV060.dspPro.toneTrebleDb, 0.01f)
+
+        // Shared cross-platform 8-slot backup fixture (docs/protocol/backup_v1_sample.json)
+        val backupFile = java.io.File(file.parentFile, "backup_v1_sample.json")
+        assertTrue("Expected ${backupFile.path} to exist", backupFile.exists())
+        val sharedBackup = BackupCodec.decodeFullBackup(backupFile.readText())
+        assertEquals(BackupCodec.SCHEMA_V1, sharedBackup.schema)
+        assertEquals(3, sharedBackup.version)
+        assertEquals(1, sharedBackup.activeSlotIdx)
+        assertEquals(2, sharedBackup.slots.size)
+        assertEquals("HD 600", sharedBackup.slots[0].name)
+        assertTrue(DspDefaults.isGeqLayout(sharedBackup.slots[1].leftBands))
+        assertEquals(55, sharedBackup.global.harmonics!!.bassAmountPct)
+        assertEquals(85, sharedBackup.global.harmonics!!.bassFreqHz)
+        assertEquals(30, sharedBackup.global.harmonics!!.exciterAmountPct)
+        assertEquals(4500, sharedBackup.global.harmonics!!.exciterFreqHz)
+        assertEquals(60, sharedBackup.global.dspPro!!.dynamicBassAmountPct)
+        assertEquals(2.5f, sharedBackup.global.dspPro!!.toneBassDb, 0.01f)
+        assertEquals(-1.5f, sharedBackup.global.dspPro!!.toneTrebleDb, 0.01f)
     }
 
     @Test

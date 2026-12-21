@@ -1,0 +1,90 @@
+{
+  "schema": "ascendance-dac-backup-v1",
+  "version": 3,
+  "exportedAt": "2026-12-21T00:00:00Z",
+  "activeSlotIdx": 1,
+  "global": {
+    "mixer": {
+      "mode": 4,
+      "balance": -5,
+      "widthPct": 110,
+      "crossfeedLevel": 2,
+      "customMatrix": [1.0, 0.0, 0.0, 1.0]
+    },
+    "dynamics": {
+      "limiterEnabled": true,
+      "autoPreampEnabled": true,
+      "loudnessMode": 1,
+      "firEnabled": false,
+      "oledView": 4,
+      "autoMuteSec": 15,
+      "oledDimSec": 90
+    },
+    "harmonics": {
+      "bassEnabled": true,
+      "bassAmount": 55,
+      "bassFreq": 85,
+      "exciterEnabled": true,
+      "exciterMode": 1,
+      "exciterAmount": 30,
+      "exciterFreq": 4500
+    },
+    "dspPro": {
+      "tpdfDitherEnabled": true,
+      "subsonicFilterEnabled": true,
+      "volTaperLogEnabled": true,
+      "dynamicBassEnabled": true,
+      "dynamicBassAmount": 60,
+      "autoPreampEnabled": true,
+      "outputTrimLevel": 1,
+      "toneBassDb": 2.5,
+      "toneTrebleDb": -1.5
+    }
+  },
+  "slots": [
+    {
+      "slotIdx": 0,
+      "name": "HD 600",
+      "linkedStereo": true,
+      "preampDb": -3.5,
+      "leftBands": [
+        { "type": 2, "freq": 80, "gain": 3.5, "q": 0.71 },
+        { "type": 1, "freq": 3200, "gain": -2.0, "q": 1.8 }
+      ],
+      "rightBands": [
+        { "type": 2, "freq": 80, "gain": 3.5, "q": 0.71 },
+        { "type": 1, "freq": 3200, "gain": -2.0, "q": 1.8 }
+      ]
+    },
+    {
+      "slotIdx": 1,
+      "name": "GEQ Studio",
+      "linkedStereo": false,
+      "preampDb": -2.0,
+      "leftBands": [
+        { "type": 1, "freq": 31, "gain": 2.0, "q": 1.41 },
+        { "type": 1, "freq": 62, "gain": 1.5, "q": 1.41 },
+        { "type": 1, "freq": 125, "gain": 0.0, "q": 1.41 },
+        { "type": 1, "freq": 250, "gain": -0.5, "q": 1.41 },
+        { "type": 1, "freq": 500, "gain": 0.0, "q": 1.41 },
+        { "type": 1, "freq": 1000, "gain": 0.0, "q": 1.41 },
+        { "type": 1, "freq": 2000, "gain": 1.0, "q": 1.41 },
+        { "type": 1, "freq": 4000, "gain": 1.5, "q": 1.41 },
+        { "type": 1, "freq": 8000, "gain": 0.5, "q": 1.41 },
+        { "type": 1, "freq": 16000, "gain": -1.0, "q": 1.41 }
+      ],
+      "rightBands": [
+        { "type": 1, "freq": 31, "gain": 2.0, "q": 1.41 },
+        { "type": 1, "freq": 62, "gain": 1.5, "q": 1.41 },
+        { "type": 1, "freq": 125, "gain": 0.0, "q": 1.41 },
+        { "type": 1, "freq": 250, "gain": -0.5, "q": 1.41 },
+        { "type": 1, "freq": 500, "gain": 0.0, "q": 1.41 },
+        { "type": 1, "freq": 1000, "gain": 0.0, "q": 1.41 },
+        { "type": 1, "freq": 2000, "gain": 1.0, "q": 1.41 },
+        { "type": 1, "freq": 4000, "gain": 1.5, "q": 1.41 },
+        { "type": 1, "freq": 8000, "gain": 0.5, "q": 1.41 },
+        { "type": 1, "freq": 16000, "gain": -1.0, "q": 1.41 }
+      ]
+    }
+  ]
+}

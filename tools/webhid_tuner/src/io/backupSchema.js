@@ -87,11 +87,51 @@ export function parseFullBackupJson(rawText) {
       global: {
         mixer: g.mixer ? sanitizeMixerConfig({ ...DEFAULT_MIXER, ...g.mixer }) : null,
         dynamics: g.dynamics ? { ...DEFAULT_DYNAMICS, ...g.dynamics } : null,
-        harmonics: g.harmonics ? { ...DEFAULT_HARMONICS, ...g.harmonics } : null,
+        harmonics: g.harmonics
+          ? {
+              ...DEFAULT_HARMONICS,
+              ...g.harmonics,
+              bassAmount: clamp(
+                Number(g.harmonics.bassAmount ?? g.harmonics.bassAmountPct ?? DEFAULT_HARMONICS.bassAmount) || 0,
+                0,
+                100
+              ),
+              bassFreq: clamp(
+                Number(g.harmonics.bassFreq ?? g.harmonics.bassFreqHz ?? DEFAULT_HARMONICS.bassFreq) || 80,
+                50,
+                150
+              ),
+              exciterAmount: clamp(
+                Number(
+                  g.harmonics.exciterAmount ??
+                    g.harmonics.exciterAmountPct ??
+                    DEFAULT_HARMONICS.exciterAmount
+                ) || 0,
+                0,
+                100
+              ),
+              exciterFreq: clamp(
+                Number(
+                  g.harmonics.exciterFreq ?? g.harmonics.exciterFreqHz ?? DEFAULT_HARMONICS.exciterFreq
+                ) || 3500,
+                1500,
+                8000
+              ),
+            }
+          : null,
         dspPro: g.dspPro
           ? {
               ...DEFAULT_DSP_PRO,
               ...g.dspPro,
+              dynamicBassAmount: clamp(
+                Number(
+                  g.dspPro.dynamicBassAmount ??
+                    g.dspPro.dynamicBassAmountPct ??
+                    DEFAULT_DSP_PRO.dynamicBassAmount
+                ) || 0,
+                0,
+                100
+              ),
               toneBassDb: clamp(Number(g.dspPro.toneBassDb) || 0, -6.0, 6.0),
               toneTrebleDb: clamp(Number(g.dspPro.toneTrebleDb) || 0, -6.0, 6.0),
             }
