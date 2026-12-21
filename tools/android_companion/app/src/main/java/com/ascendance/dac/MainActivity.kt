@@ -63,8 +63,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -82,9 +84,9 @@ import com.ascendance.dac.ui.DacViewModel
 import androidx.compose.material.icons.outlined.BugReport
 import com.ascendance.dac.BuildConfig
 import com.ascendance.dac.ui.screens.DebugTab
-import com.ascendance.dac.ui.screens.DeviceTab
 import com.ascendance.dac.ui.screens.EffectRackScreen
-import com.ascendance.dac.ui.screens.PresetsTab
+import com.ascendance.dac.ui.sheets.DacOledSheet
+import com.ascendance.dac.ui.sheets.PresetsSlotsSheet
 import com.ascendance.dac.ui.theme.AscendanceColors
 import com.ascendance.dac.ui.theme.AscendanceTheme
 import java.util.Locale
@@ -143,7 +145,10 @@ private fun AscendanceCompanionApp(viewModel: DacViewModel) {
     val colors = MaterialTheme.colorScheme
     var selectedTabIdx by rememberSaveable { mutableIntStateOf(0) }
     var showSlotMenu by remember { mutableStateOf(false) }
+    var showPresetsSheet by remember { mutableStateOf(false) }
+    var showDacSheet by remember { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
+    val uiScope = rememberCoroutineScope()
 
     val importLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -185,6 +190,31 @@ private fun AscendanceCompanionApp(viewModel: DacViewModel) {
         if (uri != null) {
             context.contentResolver.openOutputStream(uri)?.bufferedWriter()?.use {
                 it.write(viewModel.exportCurrentJsonSnapshot())
+            }
+        }
+    }
+
+    val exportFullBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) {
+            uiScope.launch {
+                val jsonText = viewModel.captureFullBackupJson()
+                context.contentResolver.openOutputStream(uri)?.bufferedWriter()?.use {
+                    it.write(jsonText)
+                }
+            }
+        }
+    }
+
+    val restoreFullBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            val text = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+            if (text != null) {
+                val name = resolveDisplayName(context.contentResolver, uri, "backup.json")
+                viewModel.restoreFullBackupJson(text, name)
             }
         }
     }
@@ -396,8 +426,18 @@ private fun AscendanceCompanionApp(viewModel: DacViewModel) {
             NavigationBar(containerColor = colors.surface) {
                 visibleTabs.forEachIndexed { idx, tab ->
                     NavigationBarItem(
-                        selected = selectedTabIdx == idx,
-                        onClick = { selectedTabIdx = idx },
+                        selected = when (tab) {
+                            CompanionTab.PRESETS -> showPresetsSheet
+                            CompanionTab.DEVICE -> showDacSheet
+                            else -> !showPresetsSheet && !showDacSheet && selectedTabIdx == idx
+                        },
+                        onClick = {
+                            when (tab) {
+                                CompanionTab.PRESETS -> showPresetsSheet = true
+                                CompanionTab.DEVICE -> showDacSheet = true
+                                else -> selectedTabIdx = idx
+                            }
+                        },
                         icon = { Icon(tab.icon, contentDescription = tab.label) },
                         label = { Text(tab.label, fontSize = 11.sp) }
                     )
@@ -436,41 +476,6 @@ private fun AscendanceCompanionApp(viewModel: DacViewModel) {
                         onUploadFirFile = { firLauncher.launch(arrayOf("text/plain", "text/csv", "audio/wav", "audio/x-wav", "*/*")) },
                         onClearFir = viewModel::clearFirImpulse
                     )
-                    CompanionTab.PRESETS -> PresetsTab(
-                        state = state,
-                        onSelectHardwarePreset = viewModel::selectHardwarePreset,
-                        onRenameHardwareSlot = viewModel::renameActiveSlot,
-                        onFactoryResetSlot = viewModel::factoryResetActiveSlot,
-                        onApplyStarterCurve = viewModel::applyStarterCurve,
-                        onSaveToNvs = viewModel::saveToHardwareNvs,
-                        onResetFlat = viewModel::resetActiveChannelFlat,
-                        onImportFile = { importLauncher.launch(arrayOf("text/plain", "application/json", "*/*")) },
-                        onQuickImportAutoEq = viewModel::importAutoEqQuick,
-                        onExportApoTxt = { exportApoLauncher.launch("ascendance_peq_apo.txt") },
-                        onExportJson = { exportJsonLauncher.launch("ascendance_peq_snapshot.json") },
-                        onSaveLocalPreset = viewModel::saveCurrentAsLocalPreset,
-                        onApplyLocalPreset = viewModel::applyLocalPreset,
-                        onRenameLocalPreset = viewModel::renameLocalPreset,
-                        onDeleteLocalPreset = viewModel::deleteLocalPreset
-                    )
-                    CompanionTab.DEVICE -> DeviceTab(
-                        state = state,
-                        onConnectUsb = viewModel::connectUsb,
-                        onDisconnectUsb = viewModel::disconnectUsb,
-                        onSyncFromHardware = viewModel::syncFromHardware,
-                        onPushDraftLive = { viewModel.pushCurrentStateToHardware(commitToNvs = false) },
-                        onPushDraftAndSave = { viewModel.pushCurrentStateToHardware(commitToNvs = true) },
-                        onToggleOfflineDemo = viewModel::setOfflineDemoMode,
-                        onSetOledView = { v -> viewModel.updateDynamics(state.dynamics.copy(oledView = v)) },
-                        onSetLogVolumeTaper = { log ->
-                            viewModel.updateDspPro(state.dspPro.copy(volTaperLogEnabled = log))
-                        },
-                        onSetOutputTrimLevel = { lvl ->
-                            viewModel.updateDspPro(state.dspPro.copy(outputTrimLevel = lvl))
-                        },
-                        onSetPowerConfig = viewModel::updatePowerConfig,
-                        onSelectThemeMode = viewModel::setThemeMode
-                    )
                     CompanionTab.DEBUG -> DebugTab(
                         connected = state.usbInfo.connected,
                         debugState = debugState,
@@ -483,8 +488,71 @@ private fun AscendanceCompanionApp(viewModel: DacViewModel) {
                         onClearTrace = viewModel::clearHidTrace,
                         onBuildBugReportJson = viewModel::buildDebugReportJson
                     )
+                    CompanionTab.PRESETS, CompanionTab.DEVICE -> EffectRackScreen(
+                        state = state,
+                        onSelectChannel = viewModel::selectEditorChannel,
+                        onSelectBand = viewModel::selectBand,
+                        onUpdateBand = { idx, b -> viewModel.updateBand(idx, b) },
+                        onSendLiveBandOverride = viewModel::sendLiveBandOverride,
+                        onSwitchToGeq = viewModel::switchToGeq,
+                        onAddBand = { freq, gain -> viewModel.addBand(freq, gain) },
+                        onRemoveBand = viewModel::removeBand,
+                        onUpdatePreamp = viewModel::updatePreamp,
+                        onTogglePhase = viewModel::togglePhase,
+                        onToggleGroupDelay = viewModel::toggleGroupDelay,
+                        onUpdateTone = viewModel::updateToneControl,
+                        onUpdateMixer = viewModel::updateMixer,
+                        onUpdateDynamics = viewModel::updateDynamics,
+                        onUpdateHarmonics = viewModel::updateHarmonics,
+                        onUpdateDspPro = viewModel::updateDspPro,
+                        onUploadFirFile = { firLauncher.launch(arrayOf("text/plain", "text/csv", "audio/wav", "audio/x-wav", "*/*")) },
+                        onClearFir = viewModel::clearFirImpulse
+                    )
                 }
             }
         }
+    }
+
+    if (showPresetsSheet) {
+        PresetsSlotsSheet(
+            state = state,
+            onDismiss = { showPresetsSheet = false },
+            onSelectHardwarePreset = viewModel::selectHardwarePreset,
+            onRenameHardwareSlot = viewModel::renameActiveSlot,
+            onFactoryResetSlot = viewModel::factoryResetActiveSlot,
+            onApplyStarterCurve = viewModel::applyStarterCurve,
+            onSaveToDac = viewModel::saveToHardwareNvs,
+            onResetFlat = viewModel::resetActiveChannelFlat,
+            onSaveLocalPreset = viewModel::saveCurrentAsLocalPreset,
+            onOverwriteLocalPreset = viewModel::overwriteLocalPreset,
+            onApplyLocalPreset = viewModel::applyLocalPreset,
+            onPushLocalPresetToSlot = viewModel::pushLocalPresetToSlot,
+            onRenameLocalPreset = viewModel::renameLocalPreset,
+            onDeleteLocalPreset = viewModel::deleteLocalPreset,
+            onExportFullBackup = { exportFullBackupLauncher.launch("ascendance_8slot_backup.json") },
+            onRestoreFullBackup = { restoreFullBackupLauncher.launch(arrayOf("application/json", "*/*")) },
+            onImportFile = { importLauncher.launch(arrayOf("text/plain", "application/json", "*/*")) },
+            onQuickImportAutoEq = viewModel::importAutoEqQuick,
+            onExportApoTxt = { exportApoLauncher.launch("ascendance_peq_apo.txt") },
+            onExportJson = { exportJsonLauncher.launch("ascendance_peq_snapshot.json") }
+        )
+    }
+
+    if (showDacSheet) {
+        DacOledSheet(
+            state = state,
+            onDismiss = { showDacSheet = false },
+            onConnectUsb = viewModel::connectUsb,
+            onDisconnectUsb = viewModel::disconnectUsb,
+            onSyncFromHardware = viewModel::syncFromHardware,
+            onPushDraftLive = { viewModel.pushCurrentStateToHardware(commitToNvs = false) },
+            onPushDraftAndSave = { viewModel.pushCurrentStateToHardware(commitToNvs = true) },
+            onToggleOfflineDemo = viewModel::setOfflineDemoMode,
+            onSetOledView = { v -> viewModel.updateDynamics(state.dynamics.copy(oledView = v)) },
+            onSetLogVolumeTaper = { log -> viewModel.updateDspPro(state.dspPro.copy(volTaperLogEnabled = log)) },
+            onSetOutputTrimLevel = { lvl -> viewModel.updateDspPro(state.dspPro.copy(outputTrimLevel = lvl)) },
+            onSetPowerConfig = viewModel::updatePowerConfig,
+            onSelectThemeMode = viewModel::setThemeMode
+        )
     }
 }
