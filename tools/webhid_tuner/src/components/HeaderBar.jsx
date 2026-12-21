@@ -4,7 +4,13 @@ export function HeaderBar({
   sampleRateHz,
   abBypass,
   connected,
+  isDirty = false,
+  canUndo = false,
+  canRedo = false,
   debugSuite = false,
+  onUndo,
+  onRedo,
+  onRevert,
   onToggleAb,
   onConnectToggle,
 }) {
@@ -17,6 +23,11 @@ export function HeaderBar({
           <span className="rate-badge" id="rateBadge">
             {(sampleRateHz / 1000).toFixed(1)} kHz / 24b
           </span>
+          {isDirty && (
+            <span className="unsaved-badge" id="unsavedBadge" title="Live preview has unsaved changes (Ctrl+S to save)">
+              ● Unsaved
+            </span>
+          )}
           {debugSuite && (
             <span
               className="device-badge"
@@ -35,10 +46,40 @@ export function HeaderBar({
         </p>
       </div>
       <div className="status-panel">
+        <div className="pill-group" role="group" aria-label="History Controls">
+          <button
+            type="button"
+            id="btnUndo"
+            disabled={!canUndo}
+            title="Undo (Ctrl+Z)"
+            onClick={onUndo}
+          >
+            ↶ Undo
+          </button>
+          <button
+            type="button"
+            id="btnRedo"
+            disabled={!canRedo}
+            title="Redo (Ctrl+Y)"
+            onClick={onRedo}
+          >
+            ↷ Redo
+          </button>
+          <button
+            type="button"
+            id="btnRevert"
+            disabled={!isDirty}
+            title="Revert unsaved live changes"
+            onClick={onRevert}
+          >
+            Revert
+          </button>
+        </div>
         <button
+          type="button"
           id="btnAbToggle"
           className={abBypass ? 'ab-active' : ''}
-          title="Instant preamp-normalized flat bypass comparison"
+          title="Instant preamp-normalized flat bypass comparison (Shortcut: B)"
           onClick={onToggleAb}
         >
           {abBypass ? 'A/B: BYPASS (Flat)' : 'A/B: EQ ON'}
@@ -49,7 +90,7 @@ export function HeaderBar({
         >
           {connected ? '● Connected (USB OTG)' : '● Disconnected'}
         </span>
-        <button id="btnConnect" className="primary" onClick={onConnectToggle}>
+        <button type="button" id="btnConnect" className="primary" onClick={onConnectToggle}>
           {connected ? 'Disconnect' : 'Connect USB DAC'}
         </button>
       </div>

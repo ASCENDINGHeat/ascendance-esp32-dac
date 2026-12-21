@@ -66,6 +66,11 @@ import {
   truncateUtf8,
 } from '../src/hid/protocol.js';
 import {
+  BACKUP_SCHEMA_V1,
+  buildFullBackupPayload,
+  parseFullBackupJson,
+} from '../src/io/backupSchema.js';
+import {
   computeRecommendedPreampDb,
   exportEqualizerApoText,
   parseEqualizerApoText,
@@ -414,6 +419,54 @@ describe('WebHID Tuner DSP, Protocol & Parsers', () => {
     expect(geq.every((b) => b.type === 1 && b.q === GEQ_DEFAULT_Q && b.gain === 0.0)).toBe(true);
     expect(isGeqBandLayout(geq)).toBe(true);
     expect(isGeqBandLayout(createDefaultBands(5))).toBe(false);
+  });
+
+  it('round-trips 8-slot JSON backup payload and preserves legacy v2 single-slot restore', () => {
+    const payload = buildFullBackupPayload({
+      activeSlotIdx: 2,
+      slots: [
+        {
+          slotIdx: 0,
+          name: 'HD 600',
+          linkedStereo: true,
+          preampDb: -3.5,
+          leftBands: createDefaultBands(5),
+          rightBands: createDefaultBands(5),
+        },
+        {
+          slotIdx: 1,
+          name: 'IE 600',
+          linkedStereo: false,
+          preampDb: -2.0,
+          leftBands: createGeqBands(),
+          rightBands: createGeqBands(),
+        },
+      ],
+      dspPro: { toneBassDb: 2.5, toneTrebleDb: -1.5, autoPreampEnabled: true },
+    });
+    expect(payload.schema).toBe(BACKUP_SCHEMA_V1);
+    expect(payload.version).toBe(3);
+
+    const restored = parseFullBackupJson(JSON.stringify(payload));
+    expect(restored.kind).toBe('fullBackup');
+    expect(restored.activeSlotIdx).toBe(2);
+    expect(restored.slots).toHaveLength(2);
+    expect(restored.slots[0].name).toBe('HD 600');
+    expect(restored.slots[1].leftBands).toHaveLength(10);
+    expect(restored.global.dspPro.toneBassDb).toBeCloseTo(2.5, 2);
+    expect(restored.global.dspPro.toneTrebleDb).toBeCloseTo(-1.5, 2);
+
+    const legacy = parseFullBackupJson(
+      JSON.stringify({
+        version: 2,
+        linkedStereo: true,
+        preampDb: -4.0,
+        leftBands: createDefaultBands(3),
+      })
+    );
+    expect(legacy.kind).toBe('singleSlot');
+    expect(legacy.preampDb).toBeCloseTo(-4.0, 2);
+    expect(legacy.leftBands).toHaveLength(3);
   });
 
   it('suggests 16-char AutoEQ slot names and computes Auto-Preamp headroom', () => {

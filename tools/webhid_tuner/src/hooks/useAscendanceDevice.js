@@ -10,12 +10,21 @@ import {
   DEFAULT_MIXER,
   decodeInputReport,
   defaultSlotNames,
+  encodeDualMonoMode,
+  encodeDynamicsConfig,
+  encodeMixerConfig,
+  encodePreampLive,
+  encodeSetBandCount,
+  encodeSetBandLive,
+  encodeSetDspPro,
+  encodeSetHarmonics,
   sanitizeMixerConfig,
 } from '../hid/protocol.js';
 import { useHidTransport } from './useHidTransport.js';
 import { useDspActions } from './useDspActions.js';
 import { usePresetLibrary } from './usePresetLibrary.js';
 import { useDebugSuite } from './useDebugSuite.js';
+import { useTuningHistory } from './useTuningHistory.js';
 
 function applyProfileBandUpdate(prev, decoded) {
   const next =
@@ -48,6 +57,20 @@ export function useAscendanceDevice({ onClearSelection, enableDebugSuite = false
   const selectedChannelRef = useRef(selectedChannel);
   selectedChannelRef.current = selectedChannel;
 
+  const liveStateRef = useRef(null);
+  liveStateRef.current = {
+    linkedStereo,
+    selectedChannel,
+    leftBands,
+    rightBands,
+    preampDb,
+    slotNames,
+    mixer,
+    dynamics,
+    harmonics,
+    dspPro,
+  };
+
   const recordHidTraceRef = useRef(null);
   const onInputReportRef = useRef(null);
   const onConnectedRef = useRef(null);
@@ -60,6 +83,22 @@ export function useAscendanceDevice({ onClearSelection, enableDebugSuite = false
     setLogs((prev) => [`[${time}] ${msg}`, ...prev].slice(0, 100));
   }, []);
 
+  const history = useTuningHistory(liveStateRef.current);
+
+  const recordMutation = useCallback(
+    (coalesceKey = '') => {
+      history.recordBeforeMutation(liveStateRef.current, coalesceKey);
+    },
+    [history]
+  );
+
+  const markClean = useCallback(
+    (clearStacks = false) => {
+      history.markClean(liveStateRef.current, clearStacks);
+    },
+    [history]
+  );
+
   const transport = useHidTransport({
     hidDeviceRef,
     appendLog,
@@ -68,6 +107,69 @@ export function useAscendanceDevice({ onClearSelection, enableDebugSuite = false
     onConnectedRef,
     onDisconnectedRef,
   });
+
+  const applySnapshot = useCallback(
+    async (snap, label) => {
+      if (!snap) return;
+      setLinkedStereo(snap.linkedStereo);
+      setSelectedChannel(snap.selectedChannel);
+      setLeftBands(cloneBands(snap.leftBands));
+      setRightBands(cloneBands(snap.rightBands));
+      setPreampDb(snap.preampDb);
+      setMixer({ ...DEFAULT_MIXER, ...snap.mixer });
+      setDynamics({ ...DEFAULT_DYNAMICS, ...snap.dynamics });
+      setHarmonics({ ...DEFAULT_HARMONICS, ...snap.harmonics });
+      setDspPro({ ...DEFAULT_DSP_PRO, ...snap.dspPro });
+
+      if (hidDeviceRef.current?.opened) {
+        await transport.sendReport(encodeDualMonoMode(snap.linkedStereo));
+        await transport.sendReport(encodePreampLive(snap.preampDb));
+        if (snap.linkedStereo) {
+          await transport.sendReport(encodeSetBandCount(snap.leftBands.length, CH_LINKED));
+          for (let i = 0; i < snap.leftBands.length; i++) {
+            await transport.sendReport(encodeSetBandLive(i, CH_LINKED, snap.leftBands[i]));
+          }
+        } else {
+          await transport.sendReport(encodeSetBandCount(snap.leftBands.length, CH_LEFT));
+          for (let i = 0; i < snap.leftBands.length; i++) {
+            await transport.sendReport(encodeSetBandLive(i, CH_LEFT, snap.leftBands[i]));
+          }
+          await transport.sendReport(encodeSetBandCount(snap.rightBands.length, CH_RIGHT));
+          for (let i = 0; i < snap.rightBands.length; i++) {
+            await transport.sendReport(encodeSetBandLive(i, CH_RIGHT, snap.rightBands[i]));
+          }
+        }
+        await transport.sendReport(encodeMixerConfig(snap.mixer));
+        await transport.sendReport(encodeDynamicsConfig(snap.dynamics));
+        await transport.sendReport(encodeSetHarmonics(snap.harmonics));
+        await transport.sendReport(encodeSetDspPro(snap.dspPro));
+      }
+      if (label) appendLog(label);
+    },
+    [appendLog, transport]
+  );
+
+  const handleUndo = useCallback(async () => {
+    const target = history.popUndo(liveStateRef.current);
+    if (target) await applySnapshot(target, 'Undo last tuning change.');
+  }, [applySnapshot, history]);
+
+  const handleRedo = useCallback(async () => {
+    const target = history.popRedo(liveStateRef.current);
+    if (target) await applySnapshot(target, 'Redo tuning change.');
+  }, [applySnapshot, history]);
+
+  const handleRevert = useCallback(async () => {
+    if (hidDeviceRef.current?.opened) {
+      await transport.fetchAllSlotState();
+      markClean(true);
+      appendLog('Reverted unsaved changes from DAC.');
+      return;
+    }
+    const saved = history.getSavedSnapshot();
+    await applySnapshot(saved, 'Reverted unsaved changes.');
+    markClean(true);
+  }, [appendLog, applySnapshot, history, markClean, transport]);
 
   const debugSnapshot = useMemo(
     () => ({
@@ -155,12 +257,7 @@ export function useAscendanceDevice({ onClearSelection, enableDebugSuite = false
         }
         setPreampDb(decoded.preampDb);
         if (decoded.activeSlot < 8) setActiveSlotIdx(decoded.activeSlot);
-        setMixer((prev) =>
-          sanitizeMixerConfig({
-            ...prev,
-            ...decoded.mixerPartial,
-          })
-        );
+        setMixer((prev) => sanitizeMixerConfig({ ...prev, ...decoded.mixerPartial }));
 
         const isRightTarget = decoded.channel === CH_RIGHT && !decoded.linkedStereo;
         if (isRightTarget) {
@@ -185,10 +282,14 @@ export function useAscendanceDevice({ onClearSelection, enableDebugSuite = false
   recordHidTraceRef.current = debug.recordHidTrace;
   onInputReportRef.current = handleInputReport;
   onConnectedRef.current = () => {
+    markClean(true);
     if (enableDebugSuite) return debug.handleDebugProbe();
     return undefined;
   };
-  onDisconnectedRef.current = debug.resetDebugOnDisconnect;
+  onDisconnectedRef.current = () => {
+    markClean(true);
+    debug.resetDebugOnDisconnect();
+  };
 
   const dspActions = useDspActions({
     hidDeviceRef,
@@ -220,6 +321,9 @@ export function useAscendanceDevice({ onClearSelection, enableDebugSuite = false
     fetchAllSlotState: transport.fetchAllSlotState,
     appendLog,
     replaceActiveBands: dspActions.replaceActiveBands,
+    onRecordMutation: recordMutation,
+    onMarkClean: markClean,
+    liveStateRef,
     activeSlotIdx,
     setActiveSlotIdx,
     slotNames,
@@ -238,7 +342,22 @@ export function useAscendanceDevice({ onClearSelection, enableDebugSuite = false
     sampleRateHz,
     mixer,
     setMixer,
+    dynamics,
+    setDynamics,
+    harmonics,
+    setHarmonics,
+    dspPro,
+    setDspPro,
   });
+
+  const wrap = useCallback(
+    (fn, coalesceKey = '') =>
+      (...args) => {
+        recordMutation(coalesceKey);
+        return fn(...args);
+      },
+    [recordMutation]
+  );
 
   return {
     state: {
@@ -258,35 +377,53 @@ export function useAscendanceDevice({ onClearSelection, enableDebugSuite = false
       harmonics,
       dspPro,
       logs,
+      isDirty: history.isDirty,
+      canUndo: history.canUndo,
+      canRedo: history.canRedo,
+      localPresets: presetActions.localPresets,
+      backupBusy: presetActions.backupBusy,
       debugState: debug.debugState,
     },
     actions: {
       handleConnectToggle: transport.handleConnectToggle,
-      handleUpdateBand: dspActions.handleUpdateBand,
+      handleUndo,
+      handleRedo,
+      handleRevert,
+      handleUpdateBand: (idx, nextBand, immediate) => {
+        recordMutation(`band_${idx}`);
+        return dspActions.handleUpdateBand(idx, nextBand, immediate);
+      },
       handleSendLiveBand: dspActions.handleSendLiveBand,
-      handleSwitchToGeq: dspActions.handleSwitchToGeq,
-      handleAddBand: dspActions.handleAddBand,
-      handleRemoveBand: dspActions.handleRemoveBand,
-      handleResizeBandCount: dspActions.handleResizeBandCount,
+      handleSwitchToGeq: wrap(dspActions.handleSwitchToGeq),
+      handleAddBand: wrap(dspActions.handleAddBand),
+      handleRemoveBand: wrap(dspActions.handleRemoveBand),
+      handleResizeBandCount: wrap(dspActions.handleResizeBandCount),
       handleSelectChannel: dspActions.handleSelectChannel,
       handleToggleAb: dspActions.handleToggleAb,
-      handleChangePreamp: dspActions.handleChangePreamp,
+      handleChangePreamp: wrap(dspActions.handleChangePreamp, 'preamp'),
       handleSelectSlot: presetActions.handleSelectSlot,
       handleRenameSlot: presetActions.handleRenameSlot,
       handleResetSlot: presetActions.handleResetSlot,
       handleApplyTemplate: presetActions.handleApplyTemplate,
-      handleResetBands: dspActions.handleResetBands,
+      handleResetBands: wrap(dspActions.handleResetBands),
       handleSaveToDac: presetActions.handleSaveToDac,
+      handleSaveLocalPreset: presetActions.handleSaveLocalPreset,
+      handleOverwriteLocalPreset: presetActions.handleOverwriteLocalPreset,
+      handlePreviewLocalPreset: presetActions.handlePreviewLocalPreset,
+      handlePushLocalPresetToSlot: presetActions.handlePushLocalPresetToSlot,
+      handleDeleteLocalPreset: presetActions.handleDeleteLocalPreset,
+      handleExportFullBackup: presetActions.handleExportFullBackup,
+      handleRestoreFullBackup: presetActions.handleRestoreFullBackup,
       handleImportFile: presetActions.handleImportFile,
       handleQuickImportAutoEq: presetActions.handleQuickImportAutoEq,
       handleExportApo: presetActions.handleExportApo,
       handleExportJson: presetActions.handleExportJson,
-      handleChangeMixer: dspActions.handleChangeMixer,
-      handleChangeDynamics: dspActions.handleChangeDynamics,
-      handleChangeHarmonics: dspActions.handleChangeHarmonics,
-      handleChangeDspPro: dspActions.handleChangeDspPro,
-      handleChangeTone: dspActions.handleChangeTone,
-      handleChangePower: dspActions.handleChangePower,
+      handleChangeMixer: wrap(dspActions.handleChangeMixer, 'mixer'),
+      handleChangeDynamics: wrap(dspActions.handleChangeDynamics, 'dynamics'),
+      handleChangeHarmonics: wrap(dspActions.handleChangeHarmonics, 'harmonics'),
+      handleChangeDspPro: wrap(dspActions.handleChangeDspPro, 'dspPro'),
+      handleChangeTone: wrap(dspActions.handleChangeTone, 'tone'),
+      handleChangePower: wrap(dspActions.handleChangePower, 'power'),
       handleUploadFirFile: dspActions.handleUploadFirFile,
       handleClearFir: dspActions.handleClearFir,
       handleDebugProbe: debug.handleDebugProbe,

@@ -1,9 +1,10 @@
-import React, { useCallback, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useAscendanceDevice } from './hooks/useAscendanceDevice.js';
 import { HeaderBar } from './components/HeaderBar.jsx';
 import { VisualizerCard } from './components/VisualizerCard.jsx';
 import { BandGrid } from './components/BandGrid.jsx';
 import { ToneControlCard } from './components/ToneControlCard.jsx';
+import { PresetLibraryCard } from './components/PresetLibraryCard.jsx';
 import { MatrixCard } from './components/MatrixCard.jsx';
 import { DynamicsCard } from './components/DynamicsCard.jsx';
 import { LogPanel } from './components/LogPanel.jsx';
@@ -29,6 +30,40 @@ export default function App() {
     enableDebugSuite: IS_DEBUG_SUITE,
   });
 
+  useEffect(() => {
+    const onKeyDown = (e) => {
+      const tag = e.target?.tagName?.toLowerCase() || '';
+      const isEditing = tag === 'input' || tag === 'textarea' || tag === 'select';
+      const mod = e.ctrlKey || e.metaKey;
+
+      if (mod && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        actions.handleSaveToDac();
+        return;
+      }
+      if (mod && e.key.toLowerCase() === 'z' && !isEditing) {
+        e.preventDefault();
+        if (e.shiftKey) {
+          actions.handleRedo();
+        } else {
+          actions.handleUndo();
+        }
+        return;
+      }
+      if (mod && e.key.toLowerCase() === 'y' && !isEditing) {
+        e.preventDefault();
+        actions.handleRedo();
+        return;
+      }
+      if (!mod && !e.altKey && !isEditing && e.key.toLowerCase() === 'b') {
+        e.preventDefault();
+        actions.handleToggleAb();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [actions]);
+
   return (
     <div className="container">
       <input
@@ -44,7 +79,13 @@ export default function App() {
         sampleRateHz={state.sampleRateHz}
         abBypass={state.abBypass}
         connected={state.connected}
+        isDirty={state.isDirty}
+        canUndo={state.canUndo}
+        canRedo={state.canRedo}
         debugSuite={IS_DEBUG_SUITE}
+        onUndo={actions.handleUndo}
+        onRedo={actions.handleRedo}
+        onRevert={actions.handleRevert}
         onToggleAb={actions.handleToggleAb}
         onConnectToggle={actions.handleConnectToggle}
       />
@@ -87,6 +128,7 @@ export default function App() {
         selectedChannel={state.selectedChannel}
         hoveredBandIdx={hoveredBandIdx}
         draggedBandIdx={draggedBandIdx}
+        isDirty={state.isDirty}
         onSelectChannel={actions.handleSelectChannel}
         onBandCountPreset={(count) => actions.handleResizeBandCount(count, true)}
         onSetCustomBandCount={(count) => actions.handleResizeBandCount(count, false)}
@@ -109,6 +151,20 @@ export default function App() {
         toneBassDb={state.dspPro.toneBassDb}
         toneTrebleDb={state.dspPro.toneTrebleDb}
         onChangeTone={actions.handleChangeTone}
+      />
+
+      <PresetLibraryCard
+        connected={state.connected}
+        slotNames={state.slotNames}
+        localPresets={state.localPresets}
+        backupBusy={state.backupBusy}
+        onSaveLocalPreset={actions.handleSaveLocalPreset}
+        onOverwriteLocalPreset={actions.handleOverwriteLocalPreset}
+        onPreviewLocalPreset={actions.handlePreviewLocalPreset}
+        onPushLocalPresetToSlot={actions.handlePushLocalPresetToSlot}
+        onDeleteLocalPreset={actions.handleDeleteLocalPreset}
+        onExportFullBackup={actions.handleExportFullBackup}
+        onRestoreFullBackup={actions.handleRestoreFullBackup}
       />
 
       <MatrixCard mixer={state.mixer} onChangeMixer={actions.handleChangeMixer} />

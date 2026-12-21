@@ -1,4 +1,4 @@
-import { useCallback } from 'react';
+import { useCallback, useState } from 'react';
 import { STARTER_CURVES, clamp, cloneBands } from '../dsp/biquad.js';
 import {
   CH_LEFT,
@@ -6,50 +6,77 @@ import {
   CH_RIGHT,
   encodeDualMonoMode,
   encodeFactoryResetSlot,
-  encodeMixerConfig,
   encodePreampLive,
   encodeRenameSlot,
   encodeSaveToPreset,
   encodeSelectProfile,
   encodeSetBandCount,
   encodeSetBandLive,
-  sanitizeMixerConfig,
+  encodeSetDspPro,
   truncateUtf8,
 } from '../hid/protocol.js';
-import {
-  computeRecommendedPreampDb,
-  downloadTextFile,
-  exportEqualizerApoText,
-  parseEqualizerApoText,
-  sanitizeImportedBands,
-  suggestSlotNameFromSource,
-} from '../io/fileParsers.js';
+import { loadLocalPresets, saveLocalPresets } from '../io/backupSchema.js';
+import { usePresetTransfer } from './usePresetTransfer.js';
 
-export function usePresetLibrary({
-  hidDeviceRef,
-  sendReport,
-  fetchAllSlotState,
-  appendLog,
-  replaceActiveBands,
-  activeSlotIdx,
-  setActiveSlotIdx,
-  slotNames,
-  setSlotNames,
-  linkedStereo,
-  setLinkedStereo,
-  selectedChannel,
-  setSelectedChannel,
-  leftBands,
-  setLeftBands,
-  rightBands,
-  setRightBands,
-  activeBands,
-  preampDb,
-  setPreampDb,
-  sampleRateHz,
-  mixer,
-  setMixer,
-}) {
+const sleepMs = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+export function usePresetLibrary(params) {
+  const {
+    hidDeviceRef,
+    sendReport,
+    fetchAllSlotState,
+    appendLog,
+    onRecordMutation,
+    onMarkClean,
+    activeSlotIdx,
+    setActiveSlotIdx,
+    slotNames,
+    setSlotNames,
+    linkedStereo,
+    setLinkedStereo,
+    setSelectedChannel,
+    leftBands,
+    setLeftBands,
+    rightBands,
+    setRightBands,
+    preampDb,
+    setPreampDb,
+    dspPro,
+    setDspPro,
+  } = params;
+
+  const [localPresets, setLocalPresets] = useState(() => loadLocalPresets());
+  const [backupBusy, setBackupBusy] = useState(false);
+
+  const pushProfileToDac = useCallback(
+    async ({ linked, preamp, left, right }) => {
+      await sendReport(encodeDualMonoMode(linked));
+      await sendReport(encodePreampLive(preamp));
+      if (linked) {
+        await sendReport(encodeSetBandCount(left.length, CH_LINKED));
+        for (let i = 0; i < left.length; i++) {
+          await sendReport(encodeSetBandLive(i, CH_LINKED, left[i]));
+        }
+      } else {
+        await sendReport(encodeSetBandCount(left.length, CH_LEFT));
+        for (let i = 0; i < left.length; i++) {
+          await sendReport(encodeSetBandLive(i, CH_LEFT, left[i]));
+        }
+        await sendReport(encodeSetBandCount(right.length, CH_RIGHT));
+        for (let i = 0; i < right.length; i++) {
+          await sendReport(encodeSetBandLive(i, CH_RIGHT, right[i]));
+        }
+      }
+    },
+    [sendReport]
+  );
+
+  const transfer = usePresetTransfer({
+    ...params,
+    pushProfileToDac,
+    setBackupBusy,
+  });
+
   const handleSelectSlot = useCallback(
     async (slot) => {
       setActiveSlotIdx(slot);
@@ -57,9 +84,10 @@ export function usePresetLibrary({
       if (hidDeviceRef.current?.opened) {
         await fetchAllSlotState();
       }
+      onMarkClean?.(true);
       appendLog(`Switched to Slot ${slot + 1}: ${slotNames[slot]}`);
     },
-    [appendLog, fetchAllSlotState, hidDeviceRef, sendReport, setActiveSlotIdx, slotNames]
+    [appendLog, fetchAllSlotState, hidDeviceRef, onMarkClean, sendReport, setActiveSlotIdx, slotNames]
   );
 
   const handleRenameSlot = useCallback(async () => {
@@ -77,21 +105,21 @@ export function usePresetLibrary({
       return;
     }
     const flat = STARTER_CURVES.flat;
-    const flatBandsL = cloneBands(flat.bands);
-    const flatBandsR = cloneBands(flat.bands);
     setSlotNames((prev) =>
       prev.map((n, idx) => (idx === activeSlotIdx ? `Slot ${activeSlotIdx + 1}` : n))
     );
     setPreampDb(0.0);
-    setLeftBands(flatBandsL);
-    setRightBands(flatBandsR);
+    setLeftBands(cloneBands(flat.bands));
+    setRightBands(cloneBands(flat.bands));
     setLinkedStereo(true);
     setSelectedChannel(CH_LINKED);
     await sendReport(encodeFactoryResetSlot(activeSlotIdx));
+    onMarkClean?.(true);
     appendLog(`Reset Slot ${activeSlotIdx + 1} to Reference Flat.`);
   }, [
     activeSlotIdx,
     appendLog,
+    onMarkClean,
     sendReport,
     setLeftBands,
     setLinkedStereo,
@@ -106,6 +134,7 @@ export function usePresetLibrary({
     async (key) => {
       const p = STARTER_CURVES[key];
       if (!p) return;
+      onRecordMutation?.();
       const bandsL = cloneBands(p.bands);
       const bandsR = cloneBands(p.bands);
       setPreampDb(p.preamp);
@@ -114,12 +143,7 @@ export function usePresetLibrary({
       setLinkedStereo(true);
       setSelectedChannel(CH_LINKED);
       if (hidDeviceRef.current?.opened) {
-        await sendReport(encodeDualMonoMode(true));
-        await sendReport(encodeSetBandCount(bandsL.length, CH_LINKED));
-        await sendReport(encodePreampLive(p.preamp));
-        for (let i = 0; i < bandsL.length; i++) {
-          await sendReport(encodeSetBandLive(i, CH_LINKED, bandsL[i]));
-        }
+        await pushProfileToDac({ linked: true, preamp: p.preamp, left: bandsL, right: bandsR });
       }
       appendLog(`Loaded "${key}" preset template into active Slot ${activeSlotIdx + 1}.`);
     },
@@ -127,7 +151,8 @@ export function usePresetLibrary({
       activeSlotIdx,
       appendLog,
       hidDeviceRef,
-      sendReport,
+      onRecordMutation,
+      pushProfileToDac,
       setLeftBands,
       setLinkedStereo,
       setPreampDb,
@@ -142,156 +167,169 @@ export function usePresetLibrary({
       return;
     }
     if (await sendReport(encodeSaveToPreset())) {
+      onMarkClean?.(false);
       appendLog(`Saved Slot ${activeSlotIdx + 1} (${slotNames[activeSlotIdx]}), Dynamics & Harmonics to DAC!`);
-      alert('Settings permanently saved to DAC!');
     }
-  }, [activeSlotIdx, appendLog, hidDeviceRef, sendReport, slotNames]);
+  }, [activeSlotIdx, appendLog, hidDeviceRef, onMarkClean, sendReport, slotNames]);
 
-  const handleImportFile = useCallback(
-    async (e) => {
-      const file = e.target.files?.[0];
-      if (!file) return;
-      const text = await file.text();
-      e.target.value = '';
+  const handleSaveLocalPreset = useCallback(
+    (name) => {
+      const safeName = truncateUtf8(name, 32) || 'Untitled Preset';
+      const entry = {
+        id: `lp_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        name: safeName,
+        updatedAt: new Date().toISOString(),
+        linkedStereo,
+        preampDb,
+        leftBands: cloneBands(leftBands),
+        rightBands: cloneBands(rightBands),
+        toneBassDb: dspPro.toneBassDb ?? 0.0,
+        toneTrebleDb: dspPro.toneTrebleDb ?? 0.0,
+      };
+      setLocalPresets((prev) => {
+        const next = [entry, ...prev];
+        saveLocalPresets(next);
+        return next;
+      });
+      appendLog(`Saved local preset "${safeName}".`);
+    },
+    [appendLog, dspPro.toneBassDb, dspPro.toneTrebleDb, leftBands, linkedStereo, preampDb, rightBands]
+  );
 
-      if (file.name.toLowerCase().endsWith('.json')) {
-        try {
-          const obj = JSON.parse(text);
-          const nextPreamp =
-            typeof obj.preampDb === 'number' && Number.isFinite(obj.preampDb)
-              ? clamp(obj.preampDb, -12.0, 0.0)
-              : preampDb;
-          const nextL = sanitizeImportedBands(obj.leftBands) || leftBands;
-          const nextR = sanitizeImportedBands(obj.rightBands) || cloneBands(nextL);
-          const nextMixer = obj.mixer ? sanitizeMixerConfig({ ...mixer, ...obj.mixer }) : mixer;
-          const wantLinked = obj.linkedStereo !== false;
+  const handleOverwriteLocalPreset = useCallback(
+    (id) => {
+      setLocalPresets((prev) => {
+        const target = prev.find((p) => p.id === id);
+        if (!target) return prev;
+        const next = prev.map((p) =>
+          p.id === id
+            ? {
+                ...p,
+                updatedAt: new Date().toISOString(),
+                linkedStereo,
+                preampDb,
+                leftBands: cloneBands(leftBands),
+                rightBands: cloneBands(rightBands),
+                toneBassDb: dspPro.toneBassDb ?? 0.0,
+                toneTrebleDb: dspPro.toneTrebleDb ?? 0.0,
+              }
+            : p
+        );
+        saveLocalPresets(next);
+        appendLog(`Overwrote local preset "${target.name}" with current tuning.`);
+        return next;
+      });
+    },
+    [appendLog, dspPro.toneBassDb, dspPro.toneTrebleDb, leftBands, linkedStereo, preampDb, rightBands]
+  );
 
-          setPreampDb(nextPreamp);
-          setLeftBands(nextL);
-          setRightBands(nextR);
-          setMixer(nextMixer);
-          setLinkedStereo(wantLinked);
-          setSelectedChannel(wantLinked ? CH_LINKED : CH_LEFT);
-
-          if (obj.mixer) await sendReport(encodeMixerConfig(nextMixer));
-          await sendReport(encodeDualMonoMode(wantLinked));
-          await sendReport(encodePreampLive(nextPreamp));
-          await sendReport(encodeSetBandCount(nextL.length, CH_LEFT));
-          for (let i = 0; i < nextL.length; i++) {
-            await sendReport(encodeSetBandLive(i, CH_LEFT, nextL[i]));
-          }
-          if (!wantLinked) {
-            await sendReport(encodeSetBandCount(nextR.length, CH_RIGHT));
-            for (let i = 0; i < nextR.length; i++) {
-              await sendReport(encodeSetBandLive(i, CH_RIGHT, nextR[i]));
-            }
-          }
-          appendLog(`Imported JSON profile: ${file.name}`);
-        } catch (err) {
-          alert(`Invalid JSON file: ${err.message}`);
-        }
-        return;
-      }
-
-      const parsed = parseEqualizerApoText(text, preampDb);
-      if (parsed.bands.length === 0) {
-        alert('No valid Equalizer APO / AutoEQ Filter lines found.');
-        return;
-      }
-      const nextPreamp = parsed.hasExplicitPreamp
-        ? parsed.preamp
-        : computeRecommendedPreampDb(parsed.bands, sampleRateHz);
-      setPreampDb(nextPreamp);
-      replaceActiveBands(parsed.bands);
-      await sendReport(encodePreampLive(nextPreamp));
-      await sendReport(encodeSetBandCount(parsed.bands.length, selectedChannel));
-      for (let i = 0; i < parsed.bands.length; i++) {
-        await sendReport(encodeSetBandLive(i, selectedChannel, parsed.bands[i]));
-      }
-      const suggestedName = suggestSlotNameFromSource(file.name, text);
-      appendLog(
-        `Imported ${parsed.bands.length} bands from ${file.name} (Preamp ${nextPreamp.toFixed(1)} dB${suggestedName ? `, suggested slot "${suggestedName}"` : ''}).`
-      );
+  const handlePreviewLocalPreset = useCallback(
+    async (preset) => {
+      if (!preset) return;
+      onRecordMutation?.();
+      const left = cloneBands(preset.leftBands);
+      const right = cloneBands(preset.rightBands || preset.leftBands);
+      const linked = preset.linkedStereo !== false;
+      const nextPro = {
+        ...dspPro,
+        toneBassDb: clamp(Number(preset.toneBassDb) || 0, -6.0, 6.0),
+        toneTrebleDb: clamp(Number(preset.toneTrebleDb) || 0, -6.0, 6.0),
+      };
+      setLinkedStereo(linked);
+      setSelectedChannel(linked ? CH_LINKED : CH_LEFT);
+      setPreampDb(preset.preampDb);
+      setLeftBands(left);
+      setRightBands(right);
+      setDspPro(nextPro);
+      await pushProfileToDac({ linked, preamp: preset.preampDb, left, right });
+      await sendReport(encodeSetDspPro(nextPro));
+      appendLog(`Previewing local preset "${preset.name}" live.`);
     },
     [
       appendLog,
-      leftBands,
-      mixer,
-      preampDb,
-      replaceActiveBands,
-      sampleRateHz,
-      selectedChannel,
+      dspPro,
+      onRecordMutation,
+      pushProfileToDac,
       sendReport,
+      setDspPro,
       setLeftBands,
       setLinkedStereo,
-      setMixer,
       setPreampDb,
       setRightBands,
       setSelectedChannel,
     ]
   );
 
-  const handleQuickImportAutoEq = useCallback(
-    async ({ bands: nextBands, preamp: nextPreamp, slotName }) => {
-      if (!Array.isArray(nextBands) || nextBands.length === 0) return;
-      setPreampDb(nextPreamp);
-      replaceActiveBands(nextBands);
-      await sendReport(encodePreampLive(nextPreamp));
-      await sendReport(encodeSetBandCount(nextBands.length, selectedChannel));
-      for (let i = 0; i < nextBands.length; i++) {
-        await sendReport(encodeSetBandLive(i, selectedChannel, nextBands[i]));
+  const handlePushLocalPresetToSlot = useCallback(
+    async (preset, targetSlot) => {
+      if (!preset || !hidDeviceRef.current?.opened) return;
+      const slot = clamp(targetSlot, 0, 7);
+      setBackupBusy(true);
+      try {
+        const left = cloneBands(preset.leftBands);
+        const right = cloneBands(preset.rightBands || preset.leftBands);
+        const linked = preset.linkedStereo !== false;
+        const slotLabel = truncateUtf8(preset.name, 16) || `Slot ${slot + 1}`;
+        setActiveSlotIdx(slot);
+        await sendReport(encodeSelectProfile(slot));
+        await sleepMs(60);
+        await pushProfileToDac({ linked, preamp: preset.preampDb, left, right });
+        await sendReport(encodeRenameSlot(slot, slotLabel));
+        await sendReport(encodeSaveToPreset());
+        setSlotNames((prev) => prev.map((n, i) => (i === slot ? slotLabel : n)));
+        setLinkedStereo(linked);
+        setSelectedChannel(linked ? CH_LINKED : CH_LEFT);
+        setPreampDb(preset.preampDb);
+        setLeftBands(left);
+        setRightBands(right);
+        onMarkClean?.(true);
+        appendLog(`Pushed "${preset.name}" to DAC Slot ${slot + 1} and saved.`);
+      } finally {
+        setBackupBusy(false);
       }
-      const safeSlot = truncateUtf8(slotName, 16);
-      if (safeSlot) {
-        setSlotNames((prev) => {
-          const next = [...prev];
-          next[activeSlotIdx] = safeSlot;
-          return next;
-        });
-        await sendReport(encodeRenameSlot(activeSlotIdx, safeSlot));
-      }
-      appendLog(
-        `AutoEQ Quick-Import: ${nextBands.length} bands (Preamp ${nextPreamp.toFixed(1)} dB${safeSlot ? `, Slot -> "${safeSlot}"` : ''}).`
-      );
     },
-    [activeSlotIdx, appendLog, replaceActiveBands, selectedChannel, sendReport, setPreampDb, setSlotNames]
+    [
+      appendLog,
+      hidDeviceRef,
+      onMarkClean,
+      pushProfileToDac,
+      sendReport,
+      setActiveSlotIdx,
+      setLeftBands,
+      setLinkedStereo,
+      setPreampDb,
+      setRightBands,
+      setSelectedChannel,
+      setSlotNames,
+    ]
   );
 
-  const handleExportApo = useCallback(() => {
-    downloadTextFile(
-      'ascendance_peq_apo.txt',
-      exportEqualizerApoText(activeBands, preampDb),
-      'text/plain'
-    );
-    appendLog('Exported Equalizer APO .txt profile.');
-  }, [activeBands, appendLog, preampDb]);
-
-  const handleExportJson = useCallback(() => {
-    const payload = {
-      version: 2,
-      linkedStereo,
-      preampDb,
-      leftBands,
-      rightBands,
-      mixer,
-    };
-    downloadTextFile(
-      'ascendance_dsp_backup.json',
-      JSON.stringify(payload, null, 2),
-      'application/json'
-    );
-    appendLog('Exported full Dual-Mono + Matrix JSON backup.');
-  }, [appendLog, leftBands, linkedStereo, mixer, preampDb, rightBands]);
+  const handleDeleteLocalPreset = useCallback(
+    (id) => {
+      setLocalPresets((prev) => {
+        const target = prev.find((p) => p.id === id);
+        const next = prev.filter((p) => p.id !== id);
+        saveLocalPresets(next);
+        if (target) appendLog(`Deleted local preset "${target.name}".`);
+        return next;
+      });
+    },
+    [appendLog]
+  );
 
   return {
+    localPresets,
+    backupBusy,
     handleSelectSlot,
     handleRenameSlot,
     handleResetSlot,
     handleApplyTemplate,
     handleSaveToDac,
-    handleImportFile,
-    handleQuickImportAutoEq,
-    handleExportApo,
-    handleExportJson,
+    handleSaveLocalPreset,
+    handleOverwriteLocalPreset,
+    handlePreviewLocalPreset,
+    handlePushLocalPresetToSlot,
+    handleDeleteLocalPreset,
+    ...transfer,
   };
 }

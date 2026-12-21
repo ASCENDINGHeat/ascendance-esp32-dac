@@ -19,28 +19,6 @@ export function useHidTransport({
   const [connected, setConnected] = useState(false);
   const sendQueueRef = useRef(Promise.resolve(false));
 
-  useEffect(() => {
-    if (typeof navigator === 'undefined' || !navigator.hid) return undefined;
-    const onDisconnect = (evt) => {
-      const cur = hidDeviceRef.current;
-      if (
-        (cur && evt.device === cur) ||
-        (evt.device?.vendorId === 0x303a && evt.device?.productId === 0x4002 && cur)
-      ) {
-        cur.oninputreport = null;
-        hidDeviceRef.current = null;
-        sendQueueRef.current = Promise.resolve(false);
-        setConnected(false);
-        onDisconnectedRef.current?.();
-        appendLog('USB DAC disconnected.');
-      }
-    };
-    navigator.hid.addEventListener('disconnect', onDisconnect);
-    return () => {
-      navigator.hid.removeEventListener('disconnect', onDisconnect);
-    };
-  }, [appendLog, hidDeviceRef, onDisconnectedRef]);
-
   const sendReport = useCallback(
     (bytes) => {
       const dev = hidDeviceRef.current;
@@ -69,6 +47,79 @@ export function useHidTransport({
     await sendReport(encodeGetBand(SUB_MIXER, CH_LINKED));
     await sendReport(encodeGetBand(SUB_EXT_STATE, CH_LINKED));
   }, [sendReport]);
+
+  const attachDevice = useCallback(
+    async (device, reason = 'manual') => {
+      if (!device || hidDeviceRef.current === device) return false;
+      try {
+        if (!device.opened) {
+          await device.open();
+        }
+        device.oninputreport = (evt) => onInputReportRef.current?.(evt);
+        hidDeviceRef.current = device;
+        sendQueueRef.current = Promise.resolve(true);
+        setConnected(true);
+        appendLog(
+          reason === 'auto'
+            ? `Auto-reconnected to ${device.productName || 'ASCENDANCE Hi-Fi DAC'}`
+            : `Connected to ${device.productName || 'ASCENDANCE Hi-Fi DAC'}`
+        );
+        await fetchAllSlotState();
+        await onConnectedRef.current?.();
+        return true;
+      } catch (err) {
+        if (reason !== 'auto') {
+          appendLog(`Connection error: ${err.message}`);
+        }
+        return false;
+      }
+    },
+    [appendLog, fetchAllSlotState, hidDeviceRef, onConnectedRef, onInputReportRef]
+  );
+
+  useEffect(() => {
+    if (typeof navigator === 'undefined' || !navigator.hid) return undefined;
+
+    let cancelled = false;
+    navigator.hid
+      .getDevices()
+      .then((paired) => {
+        if (cancelled || hidDeviceRef.current) return;
+        const dev = paired.find((d) => d.vendorId === 0x303a && d.productId === 0x4002);
+        if (dev) attachDevice(dev, 'auto');
+      })
+      .catch(() => {});
+
+    const onConnect = (evt) => {
+      const dev = evt.device;
+      if (!hidDeviceRef.current && dev?.vendorId === 0x303a && dev?.productId === 0x4002) {
+        attachDevice(dev, 'auto');
+      }
+    };
+
+    const onDisconnect = (evt) => {
+      const cur = hidDeviceRef.current;
+      if (
+        (cur && evt.device === cur) ||
+        (evt.device?.vendorId === 0x303a && evt.device?.productId === 0x4002 && cur)
+      ) {
+        cur.oninputreport = null;
+        hidDeviceRef.current = null;
+        sendQueueRef.current = Promise.resolve(false);
+        setConnected(false);
+        onDisconnectedRef.current?.();
+        appendLog('USB DAC disconnected.');
+      }
+    };
+
+    navigator.hid.addEventListener('connect', onConnect);
+    navigator.hid.addEventListener('disconnect', onDisconnect);
+    return () => {
+      cancelled = true;
+      navigator.hid.removeEventListener('connect', onConnect);
+      navigator.hid.removeEventListener('disconnect', onDisconnect);
+    };
+  }, [appendLog, attachDevice, hidDeviceRef, onDisconnectedRef]);
 
   const handleConnectToggle = useCallback(async () => {
     const curDev = hidDeviceRef.current;
@@ -103,20 +154,11 @@ export function useHidTransport({
         if (devices.length === 0) return;
         device = devices[0];
       }
-      if (!device.opened) {
-        await device.open();
-      }
-      device.oninputreport = (evt) => onInputReportRef.current?.(evt);
-      hidDeviceRef.current = device;
-      sendQueueRef.current = Promise.resolve(true);
-      setConnected(true);
-      appendLog(`Connected to ${device.productName || 'ASCENDANCE Hi-Fi DAC'}`);
-      await fetchAllSlotState();
-      await onConnectedRef.current?.();
+      await attachDevice(device, 'manual');
     } catch (err) {
       appendLog(`Connection error: ${err.message}`);
     }
-  }, [appendLog, fetchAllSlotState, hidDeviceRef, onConnectedRef, onDisconnectedRef, onInputReportRef]);
+  }, [appendLog, attachDevice, hidDeviceRef, onDisconnectedRef]);
 
   return {
     connected,

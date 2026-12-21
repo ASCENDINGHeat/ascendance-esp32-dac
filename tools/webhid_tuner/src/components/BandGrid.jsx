@@ -28,6 +28,7 @@ export function BandGrid({
   onExportJson,
   onResetBands,
   onSaveToDac,
+  isDirty = false,
 }) {
   const [countDraft, setCountDraft] = useState(String(bands.length));
   const [eqMode, setEqMode] = useState('peq');
@@ -326,7 +327,7 @@ export function BandGrid({
             style={{ backgroundColor: '#1f6feb' }}
             onClick={onSaveToDac}
           >
-            💾 Save to DAC
+            💾 Save to DAC{isDirty ? ' *' : ''}
           </button>
         </div>
       </div>
