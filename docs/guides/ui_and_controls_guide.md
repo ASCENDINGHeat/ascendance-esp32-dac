@@ -203,6 +203,7 @@ When selecting DAC Presets:
 │ [Turn:Move  Click:OK]         [Web/USB = Preview Live] │
 └────────────────────────────────────────────────────────┘
 ```
+* **2-Level Categorized Menu (`v0.6.0`):** Pressing **Button 1 (◄)** opens the 5-item Root Menu (`EQ & Presets >`, `Tone & DSP >`, `Output & Sys >`, `Save to DAC *`, `Exit Menu`) so Tone Control (`100 Hz` Bass / `10 kHz` Treble, `±6.0 dB`), PEQ, Harmonics, Dynamics, and System settings stay reachable in 2–3 clicks with an unsaved `*` dirty badge.
 * **Persistent Storage & Explicit Save:**
   * Selecting presets `Slot 1`–`Slot 8` immediately loads parameters and triggers a click-free 15 ms crossfade on Core 1 without stopping audio playback.
   * While live tuning via WebHID or Android Companion, changes run via **Preview Live** in volatile RAM (`s_slots`), completely avoiding SPI flash wear.

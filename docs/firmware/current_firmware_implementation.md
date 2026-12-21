@@ -251,10 +251,14 @@ Implemented in [`main/hal/hal_controls.c`](../../main/hal/hal_controls.c), [`mai
 * **Button 1 (GPIO 18 / ◄ / SW6):** Short Click opens Main Menu; Long Press cycles DAC preset slots backward (`Slot 8`..`1`).
 * **Button 2 (GPIO 10 / ► / SW_NAV2):** Short Click cycles DAC preset slots forward (`Slot 1`..`8`); Double-Click cycles **OLED Screen View** (`Classic -> EQ Curve -> VU Meters -> Split -> Spectrum`).
 
-#### 2. Main Menu Navigation Mode (18 Items)
-* **Rotary Rotation / Button 2 (►):** Scrolls through all 18 options (every rendered string $\le 20$ chars at `x = 2`): `1. Live EQ Adjust`, `2. Slot:<Name>`, `3. A/B:<Active/Bypass>`, `4. Crossfeed:<Off/CM/JM/JM+>`, `5. Loudness:<Off/Mild/Full>`, `6. Limiter:<On/Off>`, `7. View:<Classic/Curve/VU/Split/Spectrum>`, `8. Bass Enh:<On/Off>`, `9. Exciter:<Off/Tube/Tape/Air>`, `10. Preamp:<dB>`, `11. AutoPreamp:<On/Off>`, `12. VolTaper:<Std/Log>`, `13. OutTrim:<0/-6/-12/-18dB>`, `14. Subsonic:<On/Off>`, `15. DynBass:<Off/pct>`, `16. Input:<Source>`, `17. Save to DAC`, `18. Exit Menu`.
-* **Encoder Switch (GPIO 17):** Confirms/cycles highlighted item (triggering an immediate `0xFD` WebHID telemetry notification via `webhid_peq_notify_state_changed()`); Long Press saves immediately to DAC (`"Saved to DAC"`).
-* **Button 1 (◄):** Exits menu back to Playback Mode.
+#### 2. Categorized Menu Navigation Mode (2-Level Menu)
+* **Root Menu (5 items, every rendered string $\le 20$ chars at `x = 2`):** `EQ & Presets >`, `Tone & DSP >`, `Output & Sys >`, `Save to DAC *` (`*` appears when unsaved RAM edits exist), `Exit Menu`.
+* **Submenus:**
+  - **`EQ & Presets`:** `Live EQ Adjust`, `Slot:<Name>`, `A/B:<Active/Bypass>`, `Preamp:<dB>`, `AutoPreamp:<On/Off>`, `< Back`.
+  - **`Tone & DSP`:** `Tone Bass:<±dB>` (`100 Hz`, `±6.0 dB`), `Tone Treble:<±dB>` (`10 kHz`, `±6.0 dB`), `Bass Enh:<On/Off>`, `DynBass:<Off/pct>`, `Exciter:<Off/Tube/Tape/Air>`, `Loudness:<Off/Mild/Full>`, `Crossfeed:<Off/CM/JM/JM+>`, `Limiter:<On/Off>`, `Subsonic:<On/Off>`, `< Back`.
+  - **`Output & Sys`:** `View:<Classic/Curve/VU/Split/Spectrum>`, `VolTaper:<Std/Log>`, `OutTrim:<0/-6/-12/-18dB>`, `Input:<Source>`, `< Back`.
+* **Encoder Switch (GPIO 17):** Opens category or confirms/cycles highlighted item (triggering an immediate `0xFD` WebHID telemetry notification via `webhid_peq_notify_state_changed()`); Long Press saves immediately to DAC (`"Saved to DAC"`).
+* **Button 1 (◄):** Returns to Root Menu from a submenu, or exits to Playback Mode from Root.
 
 #### 3. On-Device Live EQ Adjust Mode (Digit-by-Digit PEQ Tuner)
 Triggered by selecting **"1. Live EQ Adjust"** in the Main Menu:
@@ -314,7 +318,8 @@ Location: [`tools/webhid_tuner/`](../../tools/webhid_tuner/) (`src/`, `public/ma
 * **Interactive HTML5 Canvas Response, Phase & Group Delay Graph:**
   - **Frequency Response Visualizer:** Computes cascaded complex transfer function magnitude (`dB`), Phase (`-180°..+180°`), and Group Delay (`ms`) across all 8 filter topologies (`0..7`).
   - **Draggable Nodes, Wheel Q, Double-Click:** Drag center frequency ($20\text{ Hz}\dots 20\text{ kHz}$) & gain ($-24.0\dots +12.0\text{ dB}$), scroll for `Q` ($0.10\dots 10.00$), double-click to reset or add bands.
-* **Dual-Mono L/R PEQ, A/B Toggle, Channel Matrix & Crossfeed:** Switch between Linked Stereo and Left/Right tabs, toggle Preamp-Normalized A/B Bypass (`0x08`), adjust Balance, M/S Stereo Width (`0–200%`), **Custom Channel Matrix**, and 4-level **BS2B Headphone Crossfeed** (`Off / Chu Moy / Jan Meier / J. Meier`).
+* **Dual-Mono L/R PEQ & 10-Band GEQ, Tone Control, A/B Toggle, Channel Matrix & Crossfeed:** Switch between **Parametric EQ** and **10-Band ISO Graphic EQ** (`31 Hz–16 kHz`, `Q = 1.41`), use per-band **Bypass / Solo** and click-to-edit inline numeric inputs, adjust global **Bass (`100 Hz`) & Treble (`10 kHz`) Tone Control (`±6.0 dB`)**, switch between Linked Stereo and Left/Right tabs, toggle Preamp-Normalized A/B Bypass (`0x08`), and configure Balance, M/S Stereo Width (`0–200%`), **Custom Channel Matrix**, and 4-level **BS2B Headphone Crossfeed** (`Off / Chu Moy / Jan Meier / J. Meier`).
+* **Workflow QoL, Local Preset Library & 8-Slot Backup:** Features an amber **Unsaved** badge, **30-step Undo/Redo + Revert**, keyboard shortcuts (`Ctrl/Cmd+Z`/`Y`/`S`, `B`), automatic WebHID reconnect, a **Local Preset Library** (with in-place Overwrite & Push to any slot `1–8`), and cross-platform **8-Slot JSON Backup & Restore** (`ascendance-dac-backup-v1`, shared with Android Companion).
 * **Dynamics, Harmonics, FIR Impulse Filter & Power Settings:** Configure **True-Peak Limiter**, **Equal Loudness (ISO 226)**, **Bass Enhancer** (`0–100%`, `50–150 Hz`) & **Harmonic Exciter** (`Tube Warmth / Tape / Air Sheen`, `0–100%`, `1.5–8.0 kHz` via `0x0E` with `0xFD` `reserved[20..27]` telemetry), **FIR Impulse Filter** (`.txt` / `.csv` / `.wav`), **OLED Screen View**, **Auto-Mute on Silence**, and **OLED Auto-Dim & Sleep**.
 * **Equalizer APO / AutoEQ `.txt` & `.json` Import/Export:** Imports/exports standard Equalizer APO filter files (`PK`, `LSC`, `HSC`, `HPQ`, `LPQ`, `NO`, `BP`) and full Dual-Mono/Matrix JSON backups.
 * **Live Preview Tuning:** Streams live updates in volatile memory with **0 flash wear**; commits to NVS (`nvs_meta_v3` / `peq_slot_0..7` / `harm_cfg_v1` / `dsp_pro_v1`) only on explicit **Save to DAC**.

@@ -15,7 +15,7 @@
 ## Key Features
 
 - **Driverless Dual-Rate USB Audio:** Plug-and-play Asynchronous USB Audio Class 1.0 (**24-bit / 44.1 & 48.0 kHz** stereo, `294`-byte isochronous OUT with I2S-DMA-coupled 10.14 PI+EMA feedback fitting ESP32-S3's `1,024`-byte DWC2 FIFO) over a single USB-C cable alongside live tuning controls.
-- **Dual-Mono 10-Band Parametric EQ & Auto-Preamp:** Dynamically scales **1–10 bands** per channel (Stereo Linked or independent Left/Right) across 8 filter types (`Peaking`, `Low Shelf`, `High Shelf`, `High Pass`, `Low Pass`, `Notch`, `Band Pass`, `Bypass`) with **double-precision (`float64`) sub-bass biquads (`< 120 Hz`)**, band-major `esp-dsp` PIE SIMD filtering, **15 ms click-free crossfading**, Preamp headroom (`0` to `-12 dB`) + automatic **Auto-Preamp Headroom Guard**, and instant level-matched **A/B Bypass**.
+- **Dual-Mono 10-Band PEQ / GEQ, Tone Control & Auto-Preamp:** Dynamically scales **1–10 bands** per channel (Stereo Linked or independent Left/Right, plus 1-click **10-Band ISO Graphic EQ** `31 Hz–16 kHz`) across 8 filter types (`Peaking`, `Low Shelf`, `High Shelf`, `High Pass`, `Low Pass`, `Notch`, `Band Pass`, `Bypass`) with **TPT State-Variable Filter (SVF) sub-bass (`< 120 Hz`)**, band-major `esp-dsp` PIE SIMD filtering, global **Bass (`100 Hz`) & Treble (`10 kHz`) Tone Control (`±6.0 dB`)**, **15 ms click-free crossfading**, Preamp headroom (`0` to `-12 dB`) + automatic **Auto-Preamp Headroom Guard** (up to `-18.0 dB`), and instant level-matched **A/B Bypass**.
 - **8 Custom DAC Presets (`Slot 1`–`Slot 8`):** Editable, user-named hardware presets (`16`-char custom names + factory reset + optional `Flat`, `Bass`, `Harman` templates + **AutoEQ Quick-Import** with 1-click Auto-Preamp & slot naming), stored persistently on-device with zero flash wear during live **Preview Live** slider tuning.
 - **Bass Enhancer, Dynamic Bass & Harmonic Exciter:** Pure-FPU `1×` Sub-Bass harmonic synthesis (`50–150 Hz`), envelope-controlled **Dynamic Bass** (`90 Hz` sub-bass boost that smoothly ducks on loud hits and bypasses cleanly on A/B), and `2×` polyphase half-band oversampled Aphex-style **Tube Warmth / Tape / Air Sheen** Harmonic Exciter (`1.5–8.0 kHz`, zero PSRAM traffic).
 - **Channel Matrix & 4-Level BS2B Crossfeed:** Balance, M/S Stereo Width (`0–200%`), Mono Downmix, L/R Swap, **Custom Channel Matrix**, and 4-level tonal-neutral **BS2B Headphone Crossfeed** (`Off` / `Chu Moy` / `Jan Meier` / `J. Meier`).
@@ -39,20 +39,20 @@
 ## Tuning & Control Interfaces
 
 ### 1. On-Device Controls & OLED (`ASCENDANCE Hi-Fi`)
-| Control | Playback Screen | Main Menu (18 Items) | Live EQ Adjust |
+| Control | Playback Screen | Categorized Menu (2-Level) | Live EQ Adjust |
 | :--- | :--- | :--- | :--- |
-| **Rotary Turn** | Master volume (`±2%`) | Scroll menu items | Adjust selected digit / option |
-| **Rotary Click** | Mute / Unmute (Double-click: **Save to DAC**, Long press: cycle **Input**) | Select / Cycle setting (Long press: **Save to DAC**) | Jump parameter (`Band → Freq → Gain → Q → Toolbar`) |
-| **Button 1 (◄)** | Open Main Menu (Long press: prev **Slot**) | Exit Menu | Move cursor Left (Double-click: remove band, Long press: revert) |
+| **Rotary Turn** | Master volume (`±2%`) | Scroll categories / items | Adjust selected digit / option |
+| **Rotary Click** | Mute / Unmute (Double-click: **Save to DAC**, Long press: cycle **Input**) | Open category / Cycle setting (Long press: **Save to DAC**) | Jump parameter (`Band → Freq → Gain → Q → Toolbar`) |
+| **Button 1 (◄)** | Open Main Menu (Long press: prev **Slot**) | Back to Root / Exit Menu | Move cursor Left (Double-click: remove band, Long press: revert) |
 | **Button 2 (►)** | Next **Slot** (Double-click: cycle **OLED Screen View**) | Move Down | Move cursor Right (Double-click: add band) |
 
-Main Menu items: `1. Live EQ Adjust` · `2. Slot` · `3. A/B` · `4. Crossfeed (Off/CM/JM/JM+)` · `5. Loudness` · `6. Limiter` · `7. View (Classic/Curve/VU/Split/Spectrum)` · `8. Bass Enh` · `9. Exciter (Off/Tube/Tape/Air)` · `10. Preamp` · `11. AutoPreamp` · `12. VolTaper (Std/Log)` · `13. OutTrim (0/-6/-12/-18dB)` · `14. Subsonic` · `15. DynBass` · `16. Input` · `17. Save to DAC` · `18. Exit Menu`
+2-Level Root Menu (`*` indicates unsaved edits): `EQ & Presets >` (`Live EQ Adjust`, `Slot`, `A/B`, `Preamp`, `AutoPreamp`) · `Tone & DSP >` (`Tone Bass`, `Tone Treble`, `Bass Enh`, `DynBass`, `Exciter`, `Loudness`, `Crossfeed`, `Limiter`, `Subsonic`) · `Output & Sys >` (`View`, `VolTaper`, `OutTrim`, `Input`) · `Save to DAC *` · `Exit Menu`
 
 ### 2. WebHID Live Tuner (`tools/webhid_tuner/`)
 Modular React + Vite app bundled into a single offline-ready HTML file (`dist/index.html`) for Chrome, Edge, and Opera:
 1. Build once locally (`cd tools/webhid_tuner && npm install && npm run build`) or download `ascendance-webhid-tuner-<tag>.html` from Releases.
-2. Open `tools/webhid_tuner/dist/index.html` (or run `npm run dev`), connect the **Native USB-C port**, click **Connect USB DAC**, and select **ASCENDANCE Hi-Fi DAC**.
-3. Tune live (`Preview Live`), load **Templates** (`Flat` / `Bass Boost` / `Harman`) or **AutoEQ Quick-Import** / APO `.txt` / `.json` / FIR `.wav` files, adjust **Bass Enhancer**, **Dynamic Bass**, **Harmonic Exciter**, **BS2B Crossfeed**, **Subsonic / TPDF Dither**, **Volume Taper**, and **DAC Output Trim**, then click **Save to DAC** to store permanently.
+2. Open `tools/webhid_tuner/dist/index.html` (or run `npm run dev`), connect the **Native USB-C port**, click **Connect USB DAC** (auto-reconnects to previously authorized DACs), and select **ASCENDANCE Hi-Fi DAC**.
+3. Tune live (`Preview Live`) in **Parametric EQ** or **10-Band GEQ** mode with per-band **Bypass / Solo**, click-to-edit inline numeric values, **Tone Control** (`±6 dB` Bass/Treble), **30-step Undo/Redo + Revert**, keyboard shortcuts (`Ctrl/Cmd+Z/Y/S`, `B`), **Templates** (`Flat` / `Bass Boost` / `Harman`), **AutoEQ Quick-Import** / APO `.txt` / **8-Slot JSON Backup & Restore** / FIR `.wav` files, and a **Local Preset Library**, then click **Save to DAC** to store permanently.
 
 <details>
 <summary>Linux WebHID udev permission rule (one-time setup)</summary>
@@ -67,11 +67,10 @@ sudo udevadm control --reload-rules && sudo udevadm trigger
 
 ### 3. Android Companion App (`tools/android_companion/`)
 Native Kotlin + Jetpack Compose app (`com.ascendance.dac`, Android 8.0+) for mobile USB-C control without interrupting Spotify, Tidal, or system audio:
-- **Top Bar & Quick Controls:** Tappable active **Slot 1–8** dropdown switcher from any tab, instant **A/B Bypass**, and **Save** with an amber unsaved-changes indicator plus tactile haptic feedback.
-- **EQ:** Touch/pinch Frequency Response / Phase / Group Delay canvas (focused on the EQ tab for maximum vertical breathing room elsewhere), Dual-Mono L/R tabs, and Preamp Headroom.
-- **Tone:** Modular cards for **Bass Enhancer, Dynamic Bass & Harmonic Exciter**, **True-Peak Limiter, Auto-Preamp, Subsonic 18 Hz, 24-Bit TPDF Dither & Equal Loudness (ISO 226)**, **Channel Matrix & 4-Level BS2B Crossfeed** (with collapsible **Custom 2×2 Matrix**), and collapsible **FIR Impulse Filter** upload (`.txt` / `.wav`).
-- **Presets:** **DAC Presets (1–8)** with custom naming, **Template** (`Flat` / `Bass` / `Harman`), **Preview Live** vs **Save to DAC**, **AutoEQ Quick-Import** / APO `.txt` / `.json` import/export, and unlimited local phone profiles.
-- **Device:** **USB Connection** / **Sync from DAC**, **Offline Preview Mode**, **OLED Screen View** (`Classic` / `Curve` / `VU` / `Split` / `FFT`), **Volume Taper** (`Standard` / `Log dB`), **DAC Output Trim** (`0 / -6 / -12 / -18 dB`), **Auto-Mute on Silence**, **OLED Auto-Dim & Sleep**, persisted **Appearance** themes (`Dark Studio`, `AMOLED`, `Dynamic` Material You), and **Activity Log**.
+- **Sticky Top Bar & Quick Controls:** Tappable active **Slot 1–8** pill (opens **Presets & Slots** bottom sheet), **DAC & OLED** quick-settings sheet button, **Undo**, instant **A/B Bypass**, and **Save** with an amber unsaved-changes indicator plus tactile haptic feedback.
+- **Grouped Effect-Rack (`Rack`):** Collapsible audio cards organized into `EQ & FILTERING` (**PEQ / 10-Band GEQ** with per-band Bypass/Solo, interactive Frequency/Phase/Group-Delay canvas, **Tone Control** Bass/Treble, and **FIR Impulse Filter**), `HARMONICS & DYNAMICS` (**Bass Enhancer, Dynamic Bass & Harmonic Exciter**; **True-Peak Limiter, Auto-Preamp, Subsonic 18 Hz, 24-Bit TPDF Dither & Equal Loudness**), and `SPATIAL & OUTPUT` (**Channel Matrix & 4-Level BS2B Crossfeed**), with IME-safe tap-to-edit numeric dialogs.
+- **Presets & 8-Slot Backup Sheet:** **DAC Presets (1–8)** with custom naming, **Template** (`Flat` / `Bass` / `Harman`), **AutoEQ Quick-Import** / APO `.txt`, **Local Preset Library** (with in-place overwrite & push to any slot `1–8`), and cross-platform **8-Slot JSON Backup & Restore** (`ascendance-dac-backup-v1`, compatible with WebHID).
+- **DAC & OLED Sheet / Device:** **USB Connection** / **Sync from DAC**, **Offline Preview Mode**, **OLED Screen View** (`Classic` / `Curve` / `VU` / `Split` / `FFT`), **Volume Taper** (`Standard` / `Log dB`), **DAC Output Trim** (`0 / -6 / -12 / -18 dB`), **Auto-Mute on Silence**, **OLED Auto-Dim & Sleep**, persisted **Appearance** themes (`Dark Studio`, `AMOLED`, `Dynamic` Material You), and **Activity Log**.
 
 ---
 

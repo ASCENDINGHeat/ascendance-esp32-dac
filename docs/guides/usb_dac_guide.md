@@ -256,14 +256,16 @@ typedef struct __attribute__((packed)) {
   * `reserved[22]` = `exciter_amount_pct` (`0..100`)
   * `reserved[23..24]` = `bass_freq_hz` (`uint16` LE, `50..150`)
   * `reserved[25..26]` = `exciter_freq_hz` (`uint16` LE, `1500..8000`)
-  * `reserved[27]` (byte `39`) = `auto_att_x10` (`uint8`, live Auto-Preamp headroom attenuation in `0.1 dB` units; `0x0B` bit `0x04` and `0x0F` bit `0x10` enable Auto-Preamp, `0xFD` `reserved` flags bit `0x40` & `pro_flags` bit `0x10` mirror active state)
-  * `reserved[28..31]` (bytes `40..43`) = **DSP Pro Telemetry Mirror** (`dsp_pro_version = 1` in byte `40`, `pro_flags` in byte `41`, `dynamic_bass_amount_pct` `0..100` in byte `42`, `oled_view_ext` `0..4` in byte `43`)
+  * `reserved[27]` (byte `39`) = `auto_att_x10` (`uint8`, `0..180` = `0.0..-18.0 dB` live Auto-Preamp headroom attenuation in `0.1 dB` units; `0x0B` bit `0x04` and `0x0F` bit `0x10` enable Auto-Preamp, `0xFD` `reserved` flags bit `0x40` & `pro_flags` bit `0x10` mirror active state)
+  * `reserved[28..33]` (bytes `40..45`) = **DSP Pro Telemetry Mirror (v2)** (`dsp_pro_version = 2` in byte `40`, `pro_flags` in byte `41`, `dynamic_bass_amount_pct` `0..100` in byte `42`, `oled_view_ext` `0..4` in byte `43`, `tone_bass_db_x10` `int8` `-60..+60` in byte `44`, `tone_treble_db_x10` `int8` `-60..+60` in byte `45`; older v1 firmware leaves `dsp_pro_version == 1` and bytes `44..45 == 0`)
 
 #### `WEBHID_CMD_SET_DSP_PRO` (`0x0F`) & `dsp_pro_v1` Persistence
-`WEBHID_CMD_SET_DSP_PRO` (`0x0F`) configures DSP Pro controls in volatile RAM (persisted only on explicit save under global NVS key `"dsp_pro_v1"` with CRC32 + `memcmp` delta verification):
-* `byte 3` (`pro_flags`): `bit 0 = tpdf_dither_en`, `bit 1 = subsonic_18hz_en`, `bit 2 = vol_taper_log_en`, `bit 3 = dynamic_bass_en`, `bit 4 = auto_preamp_en`, `bits 5..6 = output_trim_level` (`0 = 0 dB`, `1 = -6 dB`, `2 = -12 dB`, `3 = -18 dB`).
+`WEBHID_CMD_SET_DSP_PRO` (`0x0F`) configures DSP Pro and Tone Control parameters in volatile RAM (persisted only on explicit save under global NVS key `"dsp_pro_v1"` with CRC32 + `memcmp` delta verification):
+* `byte 3` (`pro_flags`): `bit 0 = tpdf_dither_en`, `bit 1 = subsonic_18hz_en`, `bit 2 = vol_taper_log_en`, `bit 3 = dynamic_bass_en`, `bit 4 = auto_preamp_en`, `bits 5..6 = output_trim_level` (`0 = 0 dB`, `1 = -6 dB`, `2 = -12 dB`, `3 = -18 dB`), `bit 7 (0x80) = tone_valid` (when set, firmware applies bytes `12..13`).
 * `byte 4`: `dynamic_bass_amount_pct` (`0..100`).
 * `byte 5`: `oled_view` (`0=Classic`, `1=EQ Curve`, `2=VU`, `3=Split`, `4=32-Band FFT Spectrum`, or `0xFF` unchanged).
+* `byte 12` (`reserved[0]`): `tone_bass_db_x10` (`int8`, `-60..+60` = `-6.0..+6.0 dB` `100 Hz` Low Shelf, applied when `pro_flags & 0x80`).
+* `byte 13` (`reserved[1]`): `tone_treble_db_x10` (`int8`, `-60..+60` = `-6.0..+6.0 dB` `10 kHz` High Shelf, applied when `pro_flags & 0x80`).
 
 ---
 
@@ -457,4 +459,4 @@ Future AI agents tasked with maintaining or extending this USB DAC stack should 
 
 ## 7. Cross-Platform Protocol Parity & Golden Test Vectors
 
-Every 64-byte `0x4551` HID command (`0x01..0x0F`, `0x13`, `0x14`) and `0xFD`/`0xFE` report layout is verified across the React WebHID Tuner (`Vitest`) and Android Companion (`JUnit`) using shared golden test vectors in **[`docs/protocol/hid_vectors.json`](../protocol/hid_vectors.json)**.
+Every 64-byte `0x4551` HID command (`0x01..0x0F`, `0x13`, `0x14`) and `0xFD`/`0xFE` report layout is verified across the React WebHID Tuner (`Vitest`) and Android Companion (`JUnit`) using shared golden test vectors in **[`docs/protocol/hid_vectors.json`](../protocol/hid_vectors.json)**, and cross-platform 8-slot JSON backup parity (`ascendance-dac-backup-v1`) is verified against **[`docs/protocol/backup_v1_sample.json`](../protocol/backup_v1_sample.json)**.

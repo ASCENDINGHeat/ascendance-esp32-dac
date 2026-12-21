@@ -80,9 +80,9 @@ The codebase is structured into modular, decoupled C subsystems in [`main/`](../
 │   ├── main.c                             # Entry point (`app_main`), task orchestration & loops
 │   ├── audio/audio_i2s.c / .h             # Master I2S0 DMA driver, soft-mute, log/quad volume & chime
 │   ├── audio/audio_arbiter.c / .h         # 4-Phase zero-pop source switcher (USB DAC/Tone/Sweep)
-│   ├── dsp/dsp_core.c / dsp_biquad.c / dsp_harmonics.c / dsp_mixer_fir.c / dsp_nvs.c
+│   ├── dsp/dsp_state.c / dsp_api.c / dsp_rt_pipeline.c / dsp_rt_kernels.h / dsp_biquad.c / dsp_curve_preamp.c / dsp_harmonics.c / dsp_mixer_fir.c / dsp_nvs.c
 │   ├── usb/usb_uac.c / usb_hid.c / .h     # Asynchronous UAC 1.0 SPSC + 64-byte HID (`0x01..0x0F`, `0x13`, `0x14`)
-│   ├── ui/ui_oled.c / ui_ssd1306.c / .h   # SSD1306 128×64 OLED (5 views incl. 32-band FFT, 18-item menu)
+│   ├── ui/ui_oled.c / ui_oled_views.c / ui_oled_menu.c / ui_menu_ctrl.c / ui_eq_editor.c / ui_ssd1306.c / .h   # SSD1306 128×64 OLED (5 views incl. 32-band FFT, 2-level categorized menu)
 │   ├── hal/hal_controls.c / .h            # Hardware PCNT rotary encoder & debounced button handlers
 │   ├── hal/hal_led.c / .h                 # WS2812B aRGB LED volume loudness driver (RMT 800kHz)
 └── tools/
@@ -256,35 +256,21 @@ The control subsystem operates across three modes (**Default Playback**, **Main 
 | **Button 2 (►)** | Short Click | Cycle DAC Preset forward (`Slot 1..8`) | Slot overlay popup | Maintained at current volume loudness |
 | **Button 2 (►)** | Double-Click | Cycle **OLED Screen View** (`Classic -> EQ Curve -> VU Meters -> Split -> Spectrum`) | View popup overlay & live renderer | Maintained at current volume loudness |
 
-#### 2. Main Menu Navigation Mode (Modal Menu Active)
+#### 2. Categorized Menu Navigation Mode (2-Level Modal Menu Active)
 
 | Control Input | Action | Function | UI Response | WS2812B aRGB LED Response |
 | :--- | :--- | :--- | :--- | :--- |
-| **Rotary Turn** | CW / CCW | **Scroll Menu Items** up / down | Inverse highlight bar moves across 18 menu options | Maintained at current volume loudness |
+| **Rotary Turn** | CW / CCW | **Scroll Menu Items** up / down | Inverse highlight bar moves across root categories or submenu options | Maintained at current volume loudness |
 | **Button 2 (►)** | Short Click | **Move Down** menu item list | Selection bar advances to next item | Maintained at current volume loudness |
-| **Button 1 (◄)** | Short Click | **Exit Menu / Back** to Playback Mode | Reverts immediately to Default Playback display | Maintained at current volume loudness |
-| **Encoder SW** | Short Click | **Confirm / Cycle** | Enters Live EQ Editor or cycles parameter (broadcasts `0xFD` on DSP changes) | Maintained at current volume loudness |
+| **Button 1 (◄)** | Short Click | **Back / Exit Menu** | Returns to Root Menu from a submenu, or exits to Default Playback from Root | Maintained at current volume loudness |
+| **Encoder SW** | Short Click | **Open / Confirm / Cycle** | Opens category, enters Live EQ Editor, or cycles parameter (broadcasts `0xFD` on DSP changes) | Maintained at current volume loudness |
 | **Encoder SW** | Long Press ($>800\text{ ms}$) | **Quick Save to DAC** | `"Saved to DAC"` popup overlay | Maintained at current volume loudness |
 
-#### 3. Menu Architecture (18 Selectable Options, $\le 20$ Chars at `x = 2`)
-1. **1. Live EQ Adjust:** Enters on-device digit-by-digit PEQ editor on active slot.
-2. **2. Slot:<Name>:** Cycles DAC Presets `Slot 1`–`Slot 8`.
-3. **3. A/B:<Active/Bypass>:** Toggles transient flat reference A/B comparison (crossfades PEQ, FIR, Loudness, Dynamic Bass, Bass Enhancer, and Exciter over `15 ms`).
-4. **4. Crossfeed:<Off/CM/JM/JM+>:** Cycles 4-level BS2B Headphone Crossfeed (`Off`, `Chu Moy`, `Jan Meier`, `J. Meier`).
-5. **5. Loudness:<Off/Mild/Full>:** Cycles Equal Loudness (ISO 226) mode.
-6. **6. Limiter:<On/Off>:** Toggles True-Peak Limiter (`-0.5 dBFS`, 1.5 ms lookahead).
-7. **7. View:<Classic/Curve/VU/Split/Spectrum>:** Cycles Playback Body visualizer mode (5 views incl. 32-band 1024-pt FFT).
-8. **8. Bass Enh:<On/Off>:** Quick-toggles Psychoacoustic Bass Enhancer (`Off` / `On`) and broadcasts `0xFD`.
-9. **9. Exciter:<Off/Tube/Tape/Air>:** Cycles Harmonic Exciter (`Off` $\rightarrow$ `Tube` $\rightarrow$ `Tape` $\rightarrow$ `Air` $\rightarrow$ `Off`) and broadcasts `0xFD`.
-10. **10. Preamp:<dB>:** Cycles manual headroom attenuation ($0.0, -2.0, -4.0, -6.0\text{ dB}$).
-11. **11. AutoPreamp:<On/Off>:** Toggles automatic cascade headroom guard (`20 Hz..20 kHz`).
-12. **12. VolTaper:<Std/Log>:** Switches between standard quadratic and IEM-friendly logarithmic dB (`-60..0 dB`) volume tapers.
-13. **13. OutTrim:<0/-6/-12/-18dB>:** Cycles DAC Output Trim sensitivity attenuation.
-14. **14. Subsonic:<On/Off>:** Toggles 1st-order `18 Hz` Subsonic / DC Blocker HPF.
-15. **15. DynBass:<On/Off>:** Toggles envelope-controlled `90 Hz` Dynamic Bass.
-16. **16. Input:<Source>:** Cycles `USB DAC` $\rightarrow$ `Tone Generator` $\rightarrow$ `Frequency Sweep`.
-17. **17. Save to DAC:** Commits active slot, dynamics, global harmonics (`harm_cfg_v1`), and DSP Pro (`dsp_pro_v1`) to persistent DAC flash.
-18. **18. Exit Menu:** Closes menu and returns to Playback Mode.
+#### 3. 2-Level Menu Architecture ($\le 20$ Chars at `x = 2`, `*` Unsaved Dirty Badge)
+* **Root Menu:** `EQ & Presets >` · `Tone & DSP >` · `Output & Sys >` · `Save to DAC *` · `Exit Menu`
+* **`EQ & Presets` Submenu:** `Live EQ Adjust`, `Slot:<Name>`, `A/B:<Active/Bypass>`, `Preamp:<dB>`, `AutoPreamp:<On/Off>` (up to `-18.0 dB` headroom guard), `< Back`.
+* **`Tone & DSP` Submenu:** `Tone Bass:<±dB>` (`100 Hz`, `±6.0 dB` in `0.5 dB` steps), `Tone Treble:<±dB>` (`10 kHz`, `±6.0 dB`), `Bass Enh:<On/Off>`, `DynBass:<Off/pct>`, `Exciter:<Off/Tube/Tape/Air>`, `Loudness:<Off/Mild/Full>`, `Crossfeed:<Off/CM/JM/JM+>`, `Limiter:<On/Off>`, `Subsonic:<On/Off>`, `< Back`.
+* **`Output & Sys` Submenu:** `View:<Classic/Curve/VU/Split/Spectrum>`, `VolTaper:<Std/Log>`, `OutTrim:<0/-6/-12/-18dB>`, `Input:<Source>`, `< Back`.
 
 #### 4. On-Device EQ Adjust Mode (Live Digit-by-Digit PEQ Tuner)
 Triggered by selecting **"1. Live EQ Adjust"** from the Main Menu. Allows comprehensive, standalone tuning of the parametric equalizer without needing a PC or companion app:
