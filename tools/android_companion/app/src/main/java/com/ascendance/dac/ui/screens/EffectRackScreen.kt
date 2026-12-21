@@ -30,10 +30,6 @@ import com.ascendance.dac.ui.components.PeqCanvasCard
 import com.ascendance.dac.ui.components.RackSectionLabel
 import com.ascendance.dac.ui.screens.rack.EqRackCard
 import com.ascendance.dac.ui.screens.rack.ToneControlRackCard
-import com.ascendance.dac.ui.screens.tone.ToneDynamicsCard
-import com.ascendance.dac.ui.screens.tone.ToneFirCard
-import com.ascendance.dac.ui.screens.tone.ToneHarmonicsCard
-import com.ascendance.dac.ui.screens.tone.ToneMatrixCrossfeedCard
 import com.ascendance.dac.ui.theme.AscendanceColors
 
 @Composable
