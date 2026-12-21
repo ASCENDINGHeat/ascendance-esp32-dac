@@ -263,6 +263,8 @@ export function useAscendanceDevice({ onClearSelection, enableDebugSuite = false
     actions: {
       handleConnectToggle: transport.handleConnectToggle,
       handleUpdateBand: dspActions.handleUpdateBand,
+      handleSendLiveBand: dspActions.handleSendLiveBand,
+      handleSwitchToGeq: dspActions.handleSwitchToGeq,
       handleAddBand: dspActions.handleAddBand,
       handleRemoveBand: dspActions.handleRemoveBand,
       handleResizeBandCount: dspActions.handleResizeBandCount,

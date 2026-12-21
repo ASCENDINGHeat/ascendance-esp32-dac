@@ -1,224 +1,11 @@
-import React, { useEffect, useState } from 'react';
-import { BAND_COLORS, FILTER_NAMES, clamp, filterUsesGain } from '../dsp/biquad.js';
+import React, { useCallback, useEffect, useState } from 'react';
+import { clamp, isGeqBandLayout } from '../dsp/biquad.js';
 import {
   computeRecommendedPreampDb,
   parseEqualizerApoText,
   suggestSlotNameFromSource,
 } from '../io/fileParsers.js';
-
-function BandCard({
-  index,
-  band,
-  totalBands,
-  isActive,
-  onHover,
-  onUpdateBand,
-  onRemoveBand,
-}) {
-  const [freqDraft, setFreqDraft] = useState(String(Math.round(band.freq)));
-  const [gainDraft, setGainDraft] = useState(band.gain.toFixed(1));
-  const [qDraft, setQDraft] = useState(band.q.toFixed(2));
-
-  useEffect(() => {
-    setFreqDraft(String(Math.round(band.freq)));
-  }, [band.freq]);
-
-  useEffect(() => {
-    setGainDraft(band.gain.toFixed(1));
-  }, [band.gain]);
-
-  useEffect(() => {
-    setQDraft(band.q.toFixed(2));
-  }, [band.q]);
-
-  const bandColor = BAND_COLORS[index % BAND_COLORS.length];
-  const gainDisabled = !filterUsesGain(band.type);
-
-  const commitFreq = () => {
-    const parsed = parseFloat(freqDraft);
-    if (!Number.isFinite(parsed)) {
-      setFreqDraft(String(Math.round(band.freq)));
-      return;
-    }
-    const val = Math.round(clamp(parsed, 20, 20000));
-    setFreqDraft(String(val));
-    onUpdateBand(index, { ...band, freq: val });
-  };
-
-  const commitGain = () => {
-    const parsed = parseFloat(gainDraft);
-    if (!Number.isFinite(parsed)) {
-      setGainDraft(band.gain.toFixed(1));
-      return;
-    }
-    const val = Math.round(clamp(parsed, -24.0, 12.0) * 10) / 10;
-    setGainDraft(val.toFixed(1));
-    onUpdateBand(index, { ...band, gain: val });
-  };
-
-  const commitQ = () => {
-    const parsed = parseFloat(qDraft);
-    if (!Number.isFinite(parsed)) {
-      setQDraft(band.q.toFixed(2));
-      return;
-    }
-    const val = Math.round(clamp(parsed, 0.1, 10.0) * 100) / 100;
-    setQDraft(val.toFixed(2));
-    onUpdateBand(index, { ...band, q: val });
-  };
-
-  return (
-    <div
-      className={`band-card ${isActive ? 'active-band' : ''}`}
-      onMouseEnter={() => onHover(index)}
-      onMouseLeave={() => onHover(-1)}
-    >
-      <div className="band-title">
-        <span style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-          <span className="band-color-dot" style={{ backgroundColor: bandColor }} />
-          B{index + 1}
-        </span>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
-          <select
-            id={`type_${index}`}
-            style={{ width: 'auto' }}
-            value={band.type}
-            onChange={(e) => onUpdateBand(index, { ...band, type: parseInt(e.target.value, 10) }, true)}
-          >
-            <option value={1}>{FILTER_NAMES[1]}</option>
-            <option value={2}>{FILTER_NAMES[2]}</option>
-            <option value={3}>{FILTER_NAMES[3]}</option>
-            <option value={4}>{FILTER_NAMES[4]}</option>
-            <option value={5}>{FILTER_NAMES[5]}</option>
-            <option value={6}>{FILTER_NAMES[6]}</option>
-            <option value={7}>{FILTER_NAMES[7]}</option>
-            <option value={0}>{FILTER_NAMES[0]}</option>
-          </select>
-          <button
-            className="btn-del"
-            id={`del_${index}`}
-            title={`Delete Band ${index + 1}`}
-            disabled={totalBands <= 1}
-            style={totalBands <= 1 ? { opacity: 0.3, cursor: 'not-allowed' } : undefined}
-            onClick={(e) => {
-              e.stopPropagation();
-              onRemoveBand(index);
-            }}
-          >
-            ✕
-          </button>
-        </div>
-      </div>
-
-      <div className="control-group">
-        <div className="control-label-row">
-          <label htmlFor={`num_f_${index}`}>Freq (Hz):</label>
-          <input
-            type="number"
-            className="num-input"
-            id={`num_f_${index}`}
-            min={20}
-            max={20000}
-            step={1}
-            value={freqDraft}
-            onChange={(e) => {
-              setFreqDraft(e.target.value);
-              const val = parseFloat(e.target.value);
-              if (!Number.isNaN(val) && val >= 20 && val <= 20000) {
-                onUpdateBand(index, { ...band, freq: val });
-              }
-            }}
-            onBlur={commitFreq}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') e.currentTarget.blur();
-            }}
-          />
-        </div>
-        <input
-          type="range"
-          id={`freq_${index}`}
-          min={20}
-          max={20000}
-          step={1}
-          value={Math.round(band.freq)}
-          onChange={(e) => onUpdateBand(index, { ...band, freq: parseFloat(e.target.value) })}
-        />
-      </div>
-
-      <div className="control-group" style={{ opacity: gainDisabled ? 0.45 : 1 }}>
-        <div className="control-label-row">
-          <label htmlFor={`num_g_${index}`}>Gain (dB):</label>
-          <input
-            type="number"
-            className="num-input"
-            id={`num_g_${index}`}
-            min={-24.0}
-            max={12.0}
-            step={0.1}
-            disabled={gainDisabled}
-            value={gainDraft}
-            onChange={(e) => {
-              setGainDraft(e.target.value);
-              const val = parseFloat(e.target.value);
-              if (!Number.isNaN(val) && val >= -24.0 && val <= 12.0) {
-                onUpdateBand(index, { ...band, gain: val });
-              }
-            }}
-            onBlur={commitGain}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') e.currentTarget.blur();
-            }}
-          />
-        </div>
-        <input
-          type="range"
-          id={`gain_${index}`}
-          min={-24.0}
-          max={12.0}
-          step={0.1}
-          disabled={gainDisabled}
-          value={band.gain}
-          onChange={(e) => onUpdateBand(index, { ...band, gain: parseFloat(e.target.value) })}
-        />
-      </div>
-
-      <div className="control-group">
-        <div className="control-label-row">
-          <label htmlFor={`num_q_${index}`}>Q Factor:</label>
-          <input
-            type="number"
-            className="num-input"
-            id={`num_q_${index}`}
-            min={0.1}
-            max={10.0}
-            step={0.01}
-            value={qDraft}
-            onChange={(e) => {
-              setQDraft(e.target.value);
-              const val = parseFloat(e.target.value);
-              if (!Number.isNaN(val) && val >= 0.1 && val <= 10.0) {
-                onUpdateBand(index, { ...band, q: val });
-              }
-            }}
-            onBlur={commitQ}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') e.currentTarget.blur();
-            }}
-          />
-        </div>
-        <input
-          type="range"
-          id={`q_${index}`}
-          min={0.1}
-          max={10.0}
-          step={0.05}
-          value={band.q}
-          onChange={(e) => onUpdateBand(index, { ...band, q: parseFloat(e.target.value) })}
-        />
-      </div>
-    </div>
-  );
-}
+import { BandRow } from './BandRow.jsx';
 
 export function BandGrid({
   bands,
@@ -228,8 +15,10 @@ export function BandGrid({
   onSelectChannel,
   onBandCountPreset,
   onSetCustomBandCount,
+  onSwitchToGeq,
   onAddBand,
   onUpdateBand,
+  onSendLiveBand,
   onRemoveBand,
   onHoverBand,
   onImportClick,
@@ -241,6 +30,9 @@ export function BandGrid({
   onSaveToDac,
 }) {
   const [countDraft, setCountDraft] = useState(String(bands.length));
+  const [eqMode, setEqMode] = useState('peq');
+  const [bypassedIndices, setBypassedIndices] = useState([]);
+  const [soloIdx, setSoloIdx] = useState(-1);
   const [quickOpen, setQuickOpen] = useState(false);
   const [quickText, setQuickText] = useState('');
   const [quickSlotName, setQuickSlotName] = useState('');
@@ -248,7 +40,80 @@ export function BandGrid({
 
   useEffect(() => {
     setCountDraft(String(bands.length));
+    setBypassedIndices((prev) => prev.filter((idx) => idx < bands.length));
+    setSoloIdx((prev) => (prev >= bands.length ? -1 : prev));
   }, [bands.length]);
+
+  useEffect(() => {
+    setBypassedIndices([]);
+    setSoloIdx(-1);
+  }, [selectedChannel]);
+
+  const syncEffectiveBands = useCallback(
+    (nextBypassed, nextSolo) => {
+      if (!onSendLiveBand) return;
+      const bypassSet = new Set(nextBypassed);
+      bands.forEach((band, idx) => {
+        const muted = bypassSet.has(idx) || (nextSolo !== -1 && nextSolo !== idx);
+        onSendLiveBand(idx, muted ? { ...band, type: 0 } : band);
+      });
+    },
+    [bands, onSendLiveBand]
+  );
+
+  const handleToggleBypass = useCallback(
+    (idx) => {
+      setBypassedIndices((prev) => {
+        const exists = prev.includes(idx);
+        const next = exists ? prev.filter((i) => i !== idx) : [...prev, idx];
+        syncEffectiveBands(next, soloIdx);
+        return next;
+      });
+    },
+    [soloIdx, syncEffectiveBands]
+  );
+
+  const handleToggleSolo = useCallback(
+    (idx) => {
+      setSoloIdx((prev) => {
+        const nextSolo = prev === idx ? -1 : idx;
+        syncEffectiveBands(bypassedIndices, nextSolo);
+        return nextSolo;
+      });
+    },
+    [bypassedIndices, syncEffectiveBands]
+  );
+
+  const handleClearBypassSolo = useCallback(() => {
+    setBypassedIndices([]);
+    setSoloIdx(-1);
+    syncEffectiveBands([], -1);
+  }, [syncEffectiveBands]);
+
+  const handleSelectEqMode = useCallback(
+    (mode) => {
+      if (mode === eqMode) return;
+      if (mode === 'geq') {
+        if (!isGeqBandLayout(bands)) {
+          onSwitchToGeq?.();
+        }
+        setBypassedIndices([]);
+        setSoloIdx(-1);
+      }
+      setEqMode(mode);
+    },
+    [bands, eqMode, onSwitchToGeq]
+  );
+
+  const handleUpdateBandWithMute = useCallback(
+    (idx, nextBand, immediate) => {
+      onUpdateBand(idx, nextBand, immediate);
+      if (bypassedIndices.includes(idx) || (soloIdx !== -1 && soloIdx !== idx)) {
+        onSendLiveBand?.(idx, { ...nextBand, type: 0 });
+      }
+    },
+    [bypassedIndices, onSendLiveBand, onUpdateBand, soloIdx]
+  );
 
   const quickParsed = quickText.trim() ? parseEqualizerApoText(quickText, 0.0) : null;
   const quickCalcPreamp =
@@ -260,16 +125,41 @@ export function BandGrid({
     : quickParsed?.preamp ?? 0.0;
 
   const presetVal = [3, 5, 7, 10].includes(bands.length) ? String(bands.length) : 'custom';
+  const hasMuteState = bypassedIndices.length > 0 || soloIdx !== -1;
 
   return (
     <div className="card">
       <div className="card-header">
         <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
           <span>
-            Parametric EQ (<span id="bandCountLabel">{bands.length}</span> Bands)
+            {eqMode === 'geq' ? '10-Band Graphic EQ' : 'Parametric EQ'} (
+            <span id="bandCountLabel">{bands.length}</span> Bands)
           </span>
+
+          <div className="pill-group" role="group" aria-label="EQ Mode Switcher">
+            <button
+              type="button"
+              id="btnModePeq"
+              className={eqMode === 'peq' ? 'seg-active' : ''}
+              title="Full Parametric EQ (1–10 bands, custom filter types, Freq & Q)"
+              onClick={() => handleSelectEqMode('peq')}
+            >
+              PEQ
+            </button>
+            <button
+              type="button"
+              id="btnModeGeq"
+              className={eqMode === 'geq' ? 'seg-active' : ''}
+              title="10-Band ISO Graphic EQ (31 Hz–16 kHz, Q=1.41)"
+              onClick={() => handleSelectEqMode('geq')}
+            >
+              10-Band GEQ
+            </button>
+          </div>
+
           <div className="pill-group" role="group" aria-label="Dual-Mono Channel Selector">
             <button
+              type="button"
               id="btnChLinked"
               className={selectedChannel === 0 ? 'seg-active' : ''}
               title="Edit Left & Right channels identically"
@@ -278,6 +168,7 @@ export function BandGrid({
               Stereo Linked
             </button>
             <button
+              type="button"
               id="btnChLeft"
               className={selectedChannel === 1 ? 'seg-active' : ''}
               title="Edit Left channel independently (Dual-Mono)"
@@ -286,6 +177,7 @@ export function BandGrid({
               Left (L)
             </button>
             <button
+              type="button"
               id="btnChRight"
               className={selectedChannel === 2 ? 'seg-active' : ''}
               title="Edit Right channel independently (Dual-Mono)"
@@ -297,67 +189,92 @@ export function BandGrid({
         </div>
 
         <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
-          <label style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>Bands:</label>
-          <input
-            type="number"
-            id="customBandCountInput"
-            min={1}
-            max={10}
-            step={1}
-            className="num-input"
-            style={{ width: '50px' }}
-            value={countDraft}
-            onChange={(e) => setCountDraft(e.target.value)}
-            onBlur={() => {
-              const val = clamp(parseInt(countDraft, 10) || bands.length, 1, 10);
-              setCountDraft(String(val));
-              onSetCustomBandCount(val);
-            }}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') e.currentTarget.blur();
-            }}
-          />
-          <select
-            id="bandCountSelect"
-            style={{ width: 'auto', padding: '3px 8px' }}
-            value={presetVal}
-            onChange={(e) => {
-              if (e.target.value !== 'custom') onBandCountPreset(parseInt(e.target.value, 10));
-            }}
-          >
-            <option value="custom" disabled hidden>
-              Custom
-            </option>
-            <option value="3">3 Bands (Tone)</option>
-            <option value="5">5 Bands (Standard)</option>
-            <option value="7">7 Bands (Extended)</option>
-            <option value="10">10 Bands (Mastering)</option>
-          </select>
-          <button
-            id="btnAddBand"
-            className="primary"
-            style={{ padding: '4px 10px', fontSize: '0.75rem' }}
-            disabled={bands.length >= 10}
-            onClick={onAddBand}
-          >
-            + Add Band
-          </button>
+          {hasMuteState && (
+            <button
+              type="button"
+              id="btnClearBypassSolo"
+              className="ab-active"
+              style={{ padding: '4px 10px', fontSize: '0.75rem' }}
+              onClick={handleClearBypassSolo}
+            >
+              Clear {soloIdx !== -1 ? 'Solo' : `Bypass (${bypassedIndices.length})`}
+            </button>
+          )}
+          {eqMode === 'peq' && (
+            <>
+              <label style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>Bands:</label>
+              <input
+                type="number"
+                id="customBandCountInput"
+                min={1}
+                max={10}
+                step={1}
+                className="num-input"
+                style={{ width: '50px' }}
+                value={countDraft}
+                onChange={(e) => setCountDraft(e.target.value)}
+                onBlur={() => {
+                  const val = clamp(parseInt(countDraft, 10) || bands.length, 1, 10);
+                  setCountDraft(String(val));
+                  onSetCustomBandCount(val);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') e.currentTarget.blur();
+                }}
+              />
+              <select
+                id="bandCountSelect"
+                style={{ width: 'auto', padding: '3px 8px' }}
+                value={presetVal}
+                onChange={(e) => {
+                  if (e.target.value !== 'custom') onBandCountPreset(parseInt(e.target.value, 10));
+                }}
+              >
+                <option value="custom" disabled hidden>
+                  Custom
+                </option>
+                <option value="3">3 Bands (Tone)</option>
+                <option value="5">5 Bands (Standard)</option>
+                <option value="7">7 Bands (Extended)</option>
+                <option value="10">10 Bands (Mastering)</option>
+              </select>
+              <button
+                type="button"
+                id="btnAddBand"
+                className="primary"
+                style={{ padding: '4px 10px', fontSize: '0.75rem' }}
+                disabled={bands.length >= 10}
+                onClick={onAddBand}
+              >
+                + Add Band
+              </button>
+            </>
+          )}
         </div>
       </div>
 
-      <div className="controls-grid" id="bandsContainer">
+      <div
+        className={eqMode === 'geq' ? 'geq-grid' : 'controls-grid'}
+        id="bandsContainer"
+      >
         {bands.map((band, i) => (
-          <BandCard
+          <BandRow
             key={i}
             index={i}
             band={band}
             totalBands={bands.length}
+            eqMode={eqMode}
             isActive={i === hoveredBandIdx || i === draggedBandIdx}
+            isBypassed={bypassedIndices.includes(i)}
+            isSolo={soloIdx === i}
+            isMutedBySolo={soloIdx !== -1 && soloIdx !== i}
             onHover={(idx) => {
               if (draggedBandIdx === -1) onHoverBand(idx);
             }}
-            onUpdateBand={onUpdateBand}
+            onUpdateBand={handleUpdateBandWithMute}
             onRemoveBand={onRemoveBand}
+            onToggleBypass={handleToggleBypass}
+            onToggleSolo={handleToggleSolo}
           />
         ))}
       </div>
@@ -365,6 +282,7 @@ export function BandGrid({
       <div className="footer-actions">
         <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
           <button
+            type="button"
             id="btnImportFile"
             title="Import Equalizer APO / AutoEQ .txt or .json backup"
             onClick={onImportClick}
@@ -372,6 +290,7 @@ export function BandGrid({
             📂 Import APO / JSON
           </button>
           <button
+            type="button"
             id="btnAutoEqQuick"
             className={quickOpen ? 'seg-active' : ''}
             title="Paste or drop AutoEQ ParametricEQ.txt with 1-click Auto-Preamp and Slot Name"
@@ -380,6 +299,7 @@ export function BandGrid({
             ⚡ AutoEQ Quick-Import
           </button>
           <button
+            type="button"
             id="btnExportApo"
             title="Export active channel as Equalizer APO .txt"
             onClick={onExportApo}
@@ -387,6 +307,7 @@ export function BandGrid({
             ⬇ Export APO .txt
           </button>
           <button
+            type="button"
             id="btnExportJson"
             title="Export full Dual-Mono + Matrix JSON backup"
             onClick={onExportJson}
@@ -395,10 +316,11 @@ export function BandGrid({
           </button>
         </div>
         <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
-          <button id="btnReset" onClick={onResetBands}>
+          <button type="button" id="btnReset" onClick={onResetBands}>
             ↺ Reset to Flat
           </button>
           <button
+            type="button"
             id="btnSave"
             className="primary"
             style={{ backgroundColor: '#1f6feb' }}
@@ -415,7 +337,7 @@ export function BandGrid({
             marginTop: '12px',
             padding: '12px',
             borderRadius: '8px',
-            border: '1px dashed var(--border)',
+            border: '1px dashed var(--border-color)',
             background: 'rgba(13, 17, 23, 0.55)',
             display: 'flex',
             flexDirection: 'column',
@@ -434,7 +356,7 @@ export function BandGrid({
         >
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
             <strong style={{ fontSize: '0.82rem' }}>AutoEQ Quick-Import (Paste or Drop ParametricEQ.txt)</strong>
-            <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
+            <span style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>
               {quickParsed && quickParsed.bands.length > 0
                 ? `${quickParsed.bands.length} bands · Headroom Preamp: ${quickEffectivePreamp.toFixed(1)} dB`
                 : 'Paste Filter lines or drop a .txt file'}
@@ -461,8 +383,8 @@ export function BandGrid({
               padding: '8px',
               borderRadius: '6px',
               background: '#0d1117',
-              color: 'var(--text-main)',
-              border: '1px solid var(--border)',
+              color: 'var(--text-primary)',
+              border: '1px solid var(--border-color)',
             }}
           />
           <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
@@ -486,11 +408,12 @@ export function BandGrid({
                 fontSize: '0.78rem',
                 borderRadius: '6px',
                 background: '#0d1117',
-                color: 'var(--text-main)',
-                border: '1px solid var(--border)',
+                color: 'var(--text-primary)',
+                border: '1px solid var(--border-color)',
               }}
             />
             <button
+              type="button"
               id="btnApplyAutoEqQuick"
               className="primary"
               disabled={!quickParsed || quickParsed.bands.length === 0}

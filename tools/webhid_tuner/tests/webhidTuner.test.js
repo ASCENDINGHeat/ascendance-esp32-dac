@@ -1,8 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import {
+  GEQ_DEFAULT_Q,
+  GEQ_FREQS,
   clamp,
   createDefaultBands,
+  createGeqBands,
   evalCascadeAtFreq,
+  isGeqBandLayout,
 } from '../src/dsp/biquad.js';
 import {
   CH_LEFT,
@@ -401,6 +405,15 @@ describe('WebHID Tuner DSP, Protocol & Parsers', () => {
     expect(extClamped.dynamics.autoPreampDb).toBeCloseTo(-18.0, 2);
     expect(extClamped.dspPro.toneBassDb).toBeCloseTo(6.0, 2);
     expect(extClamped.dspPro.toneTrebleDb).toBeCloseTo(-6.0, 2);
+  });
+
+  it('creates and detects 10-Band ISO Graphic EQ layout (31 Hz–16 kHz, Q=1.41)', () => {
+    const geq = createGeqBands();
+    expect(geq).toHaveLength(10);
+    expect(geq.map((b) => b.freq)).toEqual(GEQ_FREQS);
+    expect(geq.every((b) => b.type === 1 && b.q === GEQ_DEFAULT_Q && b.gain === 0.0)).toBe(true);
+    expect(isGeqBandLayout(geq)).toBe(true);
+    expect(isGeqBandLayout(createDefaultBands(5))).toBe(false);
   });
 
   it('suggests 16-char AutoEQ slot names and computes Auto-Preamp headroom', () => {

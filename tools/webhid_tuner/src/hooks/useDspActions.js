@@ -3,6 +3,7 @@ import {
   clamp,
   cloneBands,
   createDefaultBands,
+  createGeqBands,
   resizeBandList,
   suggestNewBand,
 } from '../dsp/biquad.js';
@@ -114,6 +115,24 @@ export function useDspActions({
     },
     [activeBands, onClearSelection, replaceActiveBands, selectedChannel, sendReport]
   );
+
+  const handleSendLiveBand = useCallback(
+    (idx, effectiveBand) => {
+      sendReport(encodeSetBandLive(idx, selectedChannel, effectiveBand));
+    },
+    [selectedChannel, sendReport]
+  );
+
+  const handleSwitchToGeq = useCallback(async () => {
+    const geq = createGeqBands();
+    onClearSelection?.();
+    replaceActiveBands(geq);
+    await sendReport(encodeSetBandCount(geq.length, selectedChannel));
+    for (let i = 0; i < geq.length; i++) {
+      await sendReport(encodeSetBandLive(i, selectedChannel, geq[i]));
+    }
+    appendLog('Switched to 10-Band Graphic EQ (31 Hz–16 kHz, Q=1.41).');
+  }, [appendLog, onClearSelection, replaceActiveBands, selectedChannel, sendReport]);
 
   const handleResizeBandCount = useCallback(
     async (targetCount, resetToDefaults = false) => {
@@ -301,6 +320,8 @@ export function useDspActions({
   return {
     replaceActiveBands,
     handleUpdateBand,
+    handleSendLiveBand,
+    handleSwitchToGeq,
     handleAddBand,
     handleRemoveBand,
     handleResizeBandCount,

@@ -22,6 +22,23 @@ export const ISO_FREQS = {
   10: [31, 63, 125, 250, 500, 1000, 2000, 4000, 8000, 16000],
 };
 
+export const GEQ_FREQS = ISO_FREQS[10];
+export const GEQ_DEFAULT_Q = 1.41;
+
+export function createGeqBands() {
+  return GEQ_FREQS.map((freq) => ({
+    type: 1,
+    freq,
+    gain: 0.0,
+    q: GEQ_DEFAULT_Q,
+  }));
+}
+
+export function isGeqBandLayout(bands) {
+  if (!Array.isArray(bands) || bands.length !== GEQ_FREQS.length) return false;
+  return GEQ_FREQS.every((freq, i) => Math.abs((bands[i]?.freq || 0) - freq) <= 2);
+}
+
 export const BAND_COLORS = [
   '#58a6ff',
   '#3fb950',

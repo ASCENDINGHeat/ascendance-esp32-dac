@@ -3,6 +3,7 @@ import { useAscendanceDevice } from './hooks/useAscendanceDevice.js';
 import { HeaderBar } from './components/HeaderBar.jsx';
 import { VisualizerCard } from './components/VisualizerCard.jsx';
 import { BandGrid } from './components/BandGrid.jsx';
+import { ToneControlCard } from './components/ToneControlCard.jsx';
 import { MatrixCard } from './components/MatrixCard.jsx';
 import { DynamicsCard } from './components/DynamicsCard.jsx';
 import { LogPanel } from './components/LogPanel.jsx';
@@ -89,8 +90,10 @@ export default function App() {
         onSelectChannel={actions.handleSelectChannel}
         onBandCountPreset={(count) => actions.handleResizeBandCount(count, true)}
         onSetCustomBandCount={(count) => actions.handleResizeBandCount(count, false)}
+        onSwitchToGeq={actions.handleSwitchToGeq}
         onAddBand={() => actions.handleAddBand()}
         onUpdateBand={actions.handleUpdateBand}
+        onSendLiveBand={actions.handleSendLiveBand}
         onRemoveBand={actions.handleRemoveBand}
         onHoverBand={setHoveredBandIdx}
         onImportClick={() => fileImportRef.current?.click()}
@@ -100,6 +103,12 @@ export default function App() {
         onExportJson={actions.handleExportJson}
         onResetBands={actions.handleResetBands}
         onSaveToDac={actions.handleSaveToDac}
+      />
+
+      <ToneControlCard
+        toneBassDb={state.dspPro.toneBassDb}
+        toneTrebleDb={state.dspPro.toneTrebleDb}
+        onChangeTone={actions.handleChangeTone}
       />
 
       <MatrixCard mixer={state.mixer} onChangeMixer={actions.handleChangeMixer} />
