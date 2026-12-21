@@ -1,7 +1,7 @@
 # Project ASCENDANCE — Codebase Modularization & Micro-WP Plan (`v0.6.0`)
 
 > **Status:** Active Architecture & Execution Plan  
-> **Baseline:** `dev` @ `8b8e8d1` after **WP-0**, **WP-0b** (CI `49771049737` green), **WP-1a** (Firmware UI split — CI `50666824804` green), and local **WP-1b** (2-level OLED menu)  
+> **Baseline:** `dev` @ `e964afe` after **WP-0**, **WP-0b** (CI `49771049737` green), **WP-1a** (CI `50666824804` green), **WP-1b** (`e964afe`, CI triggered), and local **WP-2a** (WebHID core split + `v0.6.0` codec parity)  
 > **Scope:** Broad sweep of all source files `> 500 LOC` across Firmware (`main/`), WebHID (`tools/webhid_tuner/src/`), and Android Companion (`tools/android_companion/`)  
 > **Execution Strategy:** Interleaved per Work Package, sliced into short single-session **Micro-WPs** so autonomous agents and reviewers never wrestle with monoliths or run marathon turns.
 
@@ -124,8 +124,8 @@ To keep every agent session fast, reviewable, and low-risk, the remaining `v0.6.
 | **WP-0** *(done)* | Firmware DSP | Feature / Fix | TPT SVF `< 120 Hz`, FMA harmonics, Tone Control DSP/NVS/HID, Auto-Preamp `-18 dB`, `-O2`/240 MHz, telemetry accuracy | Math check + CI green on `dev` |
 | **WP-0b** *(done)* | Firmware DSP | Refactor | Split `dsp_core.c` → `dsp_state.c`, `dsp_api.c`, `dsp_rt_kernels.h`, `dsp_rt_pipeline.c`; split `dsp_biquad.c` → `+ dsp_curve_preamp.c`; update `main/CMakeLists.txt` | ESP-IDF v6.1 CI green (`0ef1acb`, run `49771049737`) |
 | **WP-1a** *(done)* | Firmware UI | Refactor | Split `ui_oled.c` → `+ ui_oled_views.c`, `ui_oled_menu.c`; split `main.c` → `+ ui_menu_ctrl.c`, `ui_eq_editor.c` | ESP-IDF v6.1 CI green (`8b8e8d1`, run `50666824804`) |
-| **WP-1b** *(local)* | Firmware UI | Feature | Implement 2-level categorized OLED submenu (`EQ & Presets >`, `Tone & DSP >`, `Output & Sys >`, `Save to DAC *`, `Exit Menu`) + Tone Control menu items + unsaved `*` dirty badge (`<= 20` chars/line) | Line-width audit (`162` draws, `0` fails) + `clang`/`ld -r` OK (pending CI push) |
-| **WP-2a** | WebHID Core | Refactor + Codec | Split `hid/protocol.js` (`constants`/`encoders`/`decoders`/`debugProtocol`) & `useAscendanceDevice.js` (4 domain hooks); add `0x0F`/`0xFD` Tone Control & `-18 dB` Auto-Preamp parity | `npm test` + `npm run build` + `node --check` |
+| **WP-1b** *(pushed)* | Firmware UI | Feature | Implement 2-level categorized OLED submenu (`EQ & Presets >`, `Tone & DSP >`, `Output & Sys >`, `Save to DAC *`, `Exit Menu`) + Tone Control menu items + unsaved `*` dirty badge (`<= 20` chars/line) | Line-width audit (`162` draws, `0` fails) + `e964afe` CI triggered |
+| **WP-2a** *(pushed)* | WebHID Core | Refactor + Codec | Split `hid/protocol.js` (`constants`/`encoders`/`decoders`/`debugProtocol`) & `useAscendanceDevice.js` (4 domain hooks); add `0x0F`/`0xFD` Tone Control & `-18 dB` Auto-Preamp parity | Vitest `18/18` + Release/Debug `esbuild` + `dist/index.html` JS OK |
 | **WP-2b** | WebHID EQ UI | Refactor + Feature | Split `BandGrid.jsx` (`+ BandRow.jsx`); add PEQ / 10-band GEQ (`31 Hz–16 kHz`, `Q=1.41`) switcher, client-side per-band Bypass/Solo, Tone Control card, and click-to-edit inline numeric inputs | `npm test` + `npm run build` + `node --check` |
 | **WP-2c** | WebHID Workflow | Feature | Add unsaved badge, 30-step Undo/Redo + Revert, keyboard shortcuts, auto-reconnect, Local Preset in-place overwrite + push to any slot (1–8), and 8-slot JSON backup/restore | `npm test` + `npm run build` + `node --check` |
 | **WP-3a** | Android Core | Refactor + Codec | Split `PeqPacketCodec.kt` (`Encoder`/`Decoder`/`Debug`) & `DacViewModel.kt` (`HidSync`/`DspAction`/`PresetLibrary`); add `0x0F`/`0xFD` Tone Control, `-18 dB` Auto-Preamp, Undo/Redo, and **BUG-01** `Modifier.imePadding()` audit | `gradle testDebugUnitTest lintDebug` |

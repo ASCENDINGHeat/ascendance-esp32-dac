@@ -333,7 +333,74 @@ describe('WebHID Tuner DSP, Protocol & Parsers', () => {
       dynamicBassAmount: 72,
       autoPreampEnabled: true,
       outputTrimLevel: 2,
+      toneBassDb: 0,
+      toneTrebleDb: 0,
     });
+  });
+
+  it('encodes v0.6.0 CMD_SET_DSP_PRO (0x0F) Tone Control bit 0x80 and decodes 0xFD v2 + -18 dB Auto-Preamp', () => {
+    const tonePkt = encodeSetDspPro(
+      {
+        tpdfDitherEnabled: true,
+        subsonicFilterEnabled: false,
+        volTaperLogEnabled: true,
+        dynamicBassEnabled: false,
+        dynamicBassAmount: 40,
+        autoPreampEnabled: true,
+        outputTrimLevel: 1,
+        toneBassDb: 3.5,
+        toneTrebleDb: -4.5,
+      },
+      0xff
+    );
+    const tdv = new DataView(tonePkt.buffer);
+    expect(tonePkt).toHaveLength(64);
+    expect(tdv.getUint8(2)).toBe(CMD_SET_DSP_PRO);
+    // flags: tpdf(0x01) | log(0x04) | autoPreamp(0x10) | trim=1(0x20) | tone(0x80) = 0xB5
+    expect(tdv.getUint8(3)).toBe(0xb5);
+    expect(tdv.getUint8(4)).toBe(40);
+    expect(tdv.getUint8(5)).toBe(0xff);
+    expect(tdv.getInt8(12)).toBe(35);
+    expect(tdv.getInt8(13)).toBe(-45);
+
+    // Clamping out-of-range tone values to [-6.0, +6.0] dB
+    const clampedPkt = encodeSetDspPro({ toneBassDb: 12.0, toneTrebleDb: -15.0 });
+    const cdv = new DataView(clampedPkt.buffer);
+    expect(cdv.getUint8(3) & 0x80).toBe(0x80);
+    expect(cdv.getInt8(12)).toBe(60);
+    expect(cdv.getInt8(13)).toBe(-60);
+
+    // Decode 0xFD schema v2 with Tone Control (bytes 44..45) and -18.0 dB Auto-Preamp (byte 39 = 180)
+    const buf = new ArrayBuffer(64);
+    const dv = new DataView(buf);
+    dv.setUint16(0, WEBHID_MAGIC_16, true);
+    dv.setUint8(2, CMD_SET_DYNAMICS);
+    dv.setUint8(3, 0xfd);
+    dv.setUint8(4, 0);
+    dv.setUint8(5, 0x41);
+    dv.setUint8(39, 180); // -18.0 dB Auto-Preamp ceiling
+    dv.setUint8(40, 2); // schema version 2
+    dv.setUint8(41, 0x35); // tpdf(1) | log(4) | autoPreamp(16) | trim=1(32)
+    dv.setUint8(42, 40);
+    dv.setUint8(43, 2);
+    dv.setInt8(44, 35); // +3.5 dB Bass
+    dv.setInt8(45, -45); // -4.5 dB Treble
+
+    const ext = decodeInputReport(dv);
+    expect(ext.kind).toBe('extState');
+    expect(ext.dynamics.autoPreampDb).toBeCloseTo(-18.0, 2);
+    expect(ext.dynamics.oledView).toBe(2);
+    expect(ext.dspPro.toneBassDb).toBeCloseTo(3.5, 2);
+    expect(ext.dspPro.toneTrebleDb).toBeCloseTo(-4.5, 2);
+
+    // Values > 180 in byte 39 clamp to -18.0 dB; tone bytes outside [-60, 60] clamp to [-6.0, +6.0] dB
+    dv.setUint8(39, 250);
+    dv.setInt8(44, 100);
+    dv.setInt8(45, -100);
+    const extClamped = decodeInputReport(dv);
+    expect(extClamped.dynamics.autoPreampDb).toBeCloseTo(-18.0, 2);
+    expect(extClamped.dspPro.toneBassDb).toBeCloseTo(6.0, 2);
+    expect(extClamped.dspPro.toneTrebleDb).toBeCloseTo(-6.0, 2);
   });
 
   it('suggests 16-char AutoEQ slot names and computes Auto-Preamp headroom', () => {
