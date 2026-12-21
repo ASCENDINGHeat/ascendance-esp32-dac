@@ -31,13 +31,13 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.Undo
 import androidx.compose.material.icons.outlined.ArrowDropDown
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.CompareArrows
 import androidx.compose.material.icons.outlined.Equalizer
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Save
-import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.Usb
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
@@ -45,6 +45,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -80,19 +81,16 @@ import com.ascendance.dac.model.DspDefaults
 import com.ascendance.dac.ui.DacViewModel
 import androidx.compose.material.icons.outlined.BugReport
 import com.ascendance.dac.BuildConfig
-import com.ascendance.dac.ui.components.PeqCanvasCard
 import com.ascendance.dac.ui.screens.DebugTab
 import com.ascendance.dac.ui.screens.DeviceTab
-import com.ascendance.dac.ui.screens.EqTab
+import com.ascendance.dac.ui.screens.EffectRackScreen
 import com.ascendance.dac.ui.screens.PresetsTab
-import com.ascendance.dac.ui.screens.ToneTab
 import com.ascendance.dac.ui.theme.AscendanceColors
 import com.ascendance.dac.ui.theme.AscendanceTheme
 import java.util.Locale
 
 private enum class CompanionTab(val label: String, val icon: ImageVector) {
-    EQ("EQ", Icons.Outlined.Equalizer),
-    TONE("Tone", Icons.Outlined.Tune),
+    RACK("Rack", Icons.Outlined.Equalizer),
     PRESETS("Presets", Icons.Outlined.FolderOpen),
     DEVICE("Device", Icons.Outlined.Usb),
     DEBUG("Debug", Icons.Outlined.BugReport)
@@ -311,6 +309,22 @@ private fun AscendanceCompanionApp(viewModel: DacViewModel) {
                     }
                 },
                 actions = {
+                    if (state.canUndo) {
+                        IconButton(
+                            onClick = {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                viewModel.undo()
+                            },
+                            modifier = Modifier.size(32.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Outlined.Undo,
+                                contentDescription = "Undo",
+                                tint = colors.onSurface,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
                     // Instant A/B Bypass chip
                     FilledTonalButton(
                         onClick = {
@@ -399,42 +413,22 @@ private fun AscendanceCompanionApp(viewModel: DacViewModel) {
                 .padding(horizontal = 12.dp, vertical = 6.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            // Frequency Response / Phase / Group Delay Canvas (EQ tab only)
-            if (currentTab == CompanionTab.EQ) {
-                PeqCanvasCard(
-                    bands = state.activeBands,
-                    selectedBandIdx = state.selectedBandIdx,
-                    preampDb = state.preampDb,
-                    abBypass = state.abBypass,
-                    sampleRateHz = state.sampleRateHz,
-                    showPhase = state.showPhase,
-                    showGroupDelay = state.showGroupDelay,
-                    onSelectBand = viewModel::selectBand,
-                    onUpdateBand = { idx, band -> viewModel.updateBand(idx, band) },
-                    onAddBandAt = { freq, gain -> viewModel.addBand(freq, gain) },
-                    onTogglePhase = viewModel::togglePhase,
-                    onToggleGroupDelay = viewModel::toggleGroupDelay
-                )
-            }
-
             // Active Tab Content
             Box(modifier = Modifier.weight(1f)) {
                 when (currentTab) {
-                    CompanionTab.EQ -> EqTab(
+                    CompanionTab.RACK -> EffectRackScreen(
                         state = state,
                         onSelectChannel = viewModel::selectEditorChannel,
                         onSelectBand = viewModel::selectBand,
                         onUpdateBand = { idx, b -> viewModel.updateBand(idx, b) },
-                        onAddBand = { viewModel.addBand() },
+                        onSendLiveBandOverride = viewModel::sendLiveBandOverride,
+                        onSwitchToGeq = viewModel::switchToGeq,
+                        onAddBand = { freq, gain -> viewModel.addBand(freq, gain) },
                         onRemoveBand = viewModel::removeBand,
-                        onUpdatePreamp = viewModel::updatePreamp
-                    )
-                    CompanionTab.TONE -> ToneTab(
-                        mixer = state.mixer,
-                        dynamics = state.dynamics,
-                        harmonics = state.harmonics,
-                        dspPro = state.dspPro,
-                        sampleRateHz = state.sampleRateHz,
+                        onUpdatePreamp = viewModel::updatePreamp,
+                        onTogglePhase = viewModel::togglePhase,
+                        onToggleGroupDelay = viewModel::toggleGroupDelay,
+                        onUpdateTone = viewModel::updateToneControl,
                         onUpdateMixer = viewModel::updateMixer,
                         onUpdateDynamics = viewModel::updateDynamics,
                         onUpdateHarmonics = viewModel::updateHarmonics,
