@@ -137,11 +137,17 @@ data class DspProConfig(
     val dynamicBassEnabled: Boolean = false,
     val dynamicBassAmountPct: Int = 40,
     val autoPreampEnabled: Boolean = false,
-    val outputTrimLevel: Int = 0
+    val outputTrimLevel: Int = 0,
+    val toneBassDb: Float = 0.0f,
+    val toneTrebleDb: Float = 0.0f
 ) {
     fun clamped(): DspProConfig = copy(
         dynamicBassAmountPct = dynamicBassAmountPct.coerceIn(0, 100),
-        outputTrimLevel = outputTrimLevel.coerceIn(0, 3)
+        outputTrimLevel = outputTrimLevel.coerceIn(0, 3),
+        toneBassDb = (if (toneBassDb.isFinite()) toneBassDb else 0.0f)
+            .coerceIn(DspDefaults.MIN_TONE_DB, DspDefaults.MAX_TONE_DB),
+        toneTrebleDb = (if (toneTrebleDb.isFinite()) toneTrebleDb else 0.0f)
+            .coerceIn(DspDefaults.MIN_TONE_DB, DspDefaults.MAX_TONE_DB)
     )
 }
 
@@ -200,7 +206,9 @@ data class LocalPreset(
     val preampDb: Float = 0.0f,
     val leftBands: List<PeqBand> = DspDefaults.createDefaultBands(5),
     val rightBands: List<PeqBand> = DspDefaults.createDefaultBands(5),
-    val mixer: MixerConfig = MixerConfig()
+    val mixer: MixerConfig = MixerConfig(),
+    val toneBassDb: Float = 0.0f,
+    val toneTrebleDb: Float = 0.0f
 )
 
 object DspDefaults {
@@ -215,6 +223,9 @@ object DspDefaults {
     const val MAX_Q = 10.00f
     const val MIN_PREAMP_DB = -12.0f
     const val MAX_PREAMP_DB = 0.0f
+    const val MIN_TONE_DB = -6.0f
+    const val MAX_TONE_DB = 6.0f
+    const val GEQ_DEFAULT_Q = 1.41f
     const val MIN_HARMONICS_AMOUNT_PCT = 0
     const val MAX_HARMONICS_AMOUNT_PCT = 100
     const val MIN_BASS_FREQ_HZ = 50
@@ -249,6 +260,22 @@ object DspDefaults {
         9 to listOf(31, 63, 160, 400, 1000, 2500, 5000, 10000, 16000),
         10 to listOf(31, 63, 125, 250, 500, 1000, 2000, 4000, 8000, 16000)
     )
+
+    val GEQ_FREQS: List<Int> = ISO_FREQS.getValue(10)
+
+    fun createGeqBands(): List<PeqBand> = GEQ_FREQS.map { hz ->
+        PeqBand(
+            type = FilterType.PEAKING.code,
+            freq = hz,
+            gain = 0.0f,
+            q = GEQ_DEFAULT_Q
+        )
+    }
+
+    fun isGeqLayout(bands: List<PeqBand>): Boolean {
+        if (bands.size != GEQ_FREQS.size) return false
+        return GEQ_FREQS.indices.all { i -> kotlin.math.abs(bands[i].freq - GEQ_FREQS[i]) <= 2 }
+    }
 
     fun createDefaultBands(count: Int): List<PeqBand> {
         val safeCount = count.coerceIn(MIN_BANDS, MAX_BANDS)

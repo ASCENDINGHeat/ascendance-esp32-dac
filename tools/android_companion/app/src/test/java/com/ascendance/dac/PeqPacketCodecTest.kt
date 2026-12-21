@@ -1,5 +1,7 @@
 package com.ascendance.dac
 
+import com.ascendance.dac.dsp.BackupCodec
+import com.ascendance.dac.dsp.BackupSlotJson
 import com.ascendance.dac.dsp.BiquadMath
 import com.ascendance.dac.model.DspDefaults
 import com.ascendance.dac.model.DspProConfig
@@ -812,5 +814,83 @@ class PeqPacketCodecTest {
         assertEquals(1, parsed.parameters.dspPro.outputTrimLevel)
         assertEquals("Headphone Crossfeed (BS2B)", parsed.parameters.mixer.modeLabel)
         assertEquals("I (1200) DEBUG_SUITE: \"ok\"\nLine 2", parsed.fwLogs)
+    }
+
+    @Test
+    fun encodesV060ToneControlAndDecodesExtStateV2And18DbAutoPreamp() {
+        val pkt = PeqPacketCodec.buildSetDspPro(
+            DspProConfig(
+                tpdfDitherEnabled = true,
+                subsonicFilterEnabled = false,
+                volTaperLogEnabled = true,
+                dynamicBassEnabled = false,
+                dynamicBassAmountPct = 40,
+                autoPreampEnabled = true,
+                outputTrimLevel = 1,
+                toneBassDb = 3.5f,
+                toneTrebleDb = -4.5f
+            ),
+            oledViewOverride = 0xFF,
+            includeTone = true
+        )
+        assertEquals(64, pkt.size)
+        val bb = ByteBuffer.wrap(pkt).order(ByteOrder.LITTLE_ENDIAN)
+        assertEquals(PeqPacketCodec.CMD_SET_DSP_PRO, bb.get(2).toInt() and 0xFF)
+        assertEquals(0xB5, bb.get(3).toInt() and 0xFF)
+        assertEquals(40, bb.get(4).toInt() and 0xFF)
+        assertEquals(0xFF, bb.get(5).toInt() and 0xFF)
+        assertEquals(35, bb.get(12).toInt())
+        assertEquals(-45, bb.get(13).toInt())
+
+        val extRaw = ByteBuffer.allocate(64).order(ByteOrder.LITTLE_ENDIAN).apply {
+            putShort(0, 0x4551)
+            put(2, PeqPacketCodec.CMD_SET_DYNAMICS.toByte())
+            put(3, PeqPacketCodec.BAND_IDX_EXT_STATE_QUERY.toByte())
+            put(4, 0)
+            put(5, 0x41)
+            put(39, 180.toByte())
+            put(40, 2)
+            put(41, 0x35)
+            put(42, 40)
+            put(43, 2)
+            put(44, 35)
+            put(45, (-45).toByte())
+        }.array()
+
+        val ext = PeqPacketCodec.parseReport(extRaw) as? HidIncomingMessage.ExtendedStateReport
+        assertNotNull(ext)
+        assertEquals(-18.0f, ext!!.dynamics.autoPreampDb, 0.01f)
+        assertEquals(2, ext.dynamics.oledView)
+        assertEquals(3.5f, ext.dspPro.toneBassDb, 0.01f)
+        assertEquals(-4.5f, ext.dspPro.toneTrebleDb, 0.01f)
+    }
+
+    @Test
+    fun createsGeqLayoutAndRoundTrips8SlotBackupSchema() {
+        val geq = DspDefaults.createGeqBands()
+        assertEquals(10, geq.size)
+        assertTrue(DspDefaults.isGeqLayout(geq))
+        assertFalse(DspDefaults.isGeqLayout(DspDefaults.createDefaultBands(5)))
+
+        val raw = BackupCodec.encodeFullBackup(
+            activeSlotIdx = 2,
+            slots = listOf(
+                BackupSlotJson(0, "HD 600", true, -3.5f, DspDefaults.createDefaultBands(5), DspDefaults.createDefaultBands(5)),
+                BackupSlotJson(1, "IE 600", false, -2.0f, geq, geq)
+            ),
+            mixer = MixerConfig(mode = MixerMode.CROSSFEED.code, crossfeedLevel = 2),
+            dynamics = DynamicsConfig(limiterEnabled = true, autoPreampEnabled = true),
+            harmonics = HarmonicsConfig(bassEnabled = true, bassAmountPct = 45),
+            dspPro = DspProConfig(toneBassDb = 2.5f, toneTrebleDb = -1.5f)
+        )
+        val decoded = BackupCodec.decodeFullBackup(raw)
+        assertEquals(BackupCodec.SCHEMA_V1, decoded.schema)
+        assertEquals(3, decoded.version)
+        assertEquals(2, decoded.activeSlotIdx)
+        assertEquals(2, decoded.slots.size)
+        assertEquals("HD 600", decoded.slots[0].name)
+        assertEquals(10, decoded.slots[1].leftBands.size)
+        assertEquals(2.5f, decoded.global.dspPro!!.toneBassDb, 0.01f)
+        assertEquals(-1.5f, decoded.global.dspPro!!.toneTrebleDb, 0.01f)
     }
 }
