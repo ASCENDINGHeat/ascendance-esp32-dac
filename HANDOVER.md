@@ -1,8 +1,8 @@
 # Project ASCENDANCE — Session Handover (`v0.6.0` & Debug Suite)
 
 **Last Updated:** 2026-12-21
-**Active Branch:** `dev` (pushed through `37ba998`; `WP-4a` + `WP-4b` ready in working tree)
-**Latest CI Status:** Pushed `WP-2b`..`WP-3c` (`37ba998` on `dev`, `debug-suite.yml`) — CI run `5077209...` triggered. `WP-4a` + `WP-4b` verified locally (`vitest --pool=forks`: `20/20` passed; `esbuild` single-file `dist/index.html` `255.0 KB` JS check OK).
+**Active Branch:** `dev` (pushed through `96c842e`; `WP-4c` ready in working tree)
+**Latest CI Status:** Pushed `fix(android)` (`a7bab21`) + `WP-4b` (`eb285a3`) + `WP-4a` (`96c842e`) to `dev` (`debug-suite.yml`, CI run `5078800...` triggered). `WP-4c` firmware hygiene split ready in working tree for commit/push & ESP-IDF v6.1 CI verification.
 **Hardware Constraint (CRITICAL):** On-board CH340/CH430P USB-UART bridge is **dead**. Firmware is flashed via ESP32-S3 native USB-Serial/JTAG Download Mode (`GPIO 19/20`), and TinyUSB owns `GPIO 19/20` once booted — therefore **HID (`EP 0x02`/`0x82`) is the sole live diagnostic/log channel** (never add USB CDC, which would exhaust ESP32-S3's `1,024 B` shared DWC2 FIFO).
 
 ---
@@ -106,6 +106,11 @@ Each Micro-WP touches **1 subsystem**, **2–6 files**, keeps every file within 
 7. **`WP-3a` *(pushed — `84f7ce3`)*:** Split `PeqPacketCodec.kt` (`196`) into `PeqPacketEncoder.kt` (`218`), `PeqPacketDecoder.kt` (`169`), `DebugPacketCodec.kt` (`119`); split `DacViewModel.kt` (`262`) into `HidSyncController.kt` (`203`), `DspActionDispatcher.kt` (`490`), `PresetLibraryController.kt` (`486`) + `BackupCodec.kt` (`129`); added `v0.6.0` Tone Control / `-18 dB` Auto-Preamp parity, 30-step Undo/Redo, JUnit tests, and **BUG-01** `Modifier.imePadding()` fix.
 8. **`WP-3b` *(pushed — `a48555e`)*:** Implemented Grouped Effect-Rack screen (`EffectRackScreen.kt`, `EqRackCard.kt`, `ToneControlRackCard.kt`, `RackCard.kt`, `NumericValueDialog.kt`) with `EQ & FILTERING` / `HARMONICS & DYNAMICS` / `SPATIAL & OUTPUT`, collapsible PEQ/GEQ + Tone card, sticky top bar with Undo, and tap-value-pill IME-safe numeric dialog.
 9. **`WP-3c` *(pushed — `37ba998`, CI `5077209...` triggered)*:** Replaced `PresetsTab.kt` monolith with `PresetsSlotsSheet.kt` (`249`), `DacOledSheet.kt` (`77`), `LocalPresetCard.kt` (`187`), `BackupRestoreSection.kt` (`161`) with Local Preset in-place overwrite, push to any slot (1–8), and 8-slot JSON backup/restore parity with WebHID.
-10. **`WP-4a` *(implemented in working tree)*:** Updated `docs/protocol/hid_vectors.json` (schema v2: `setDspProTone`, `extStateV060`), added shared cross-platform 8-slot fixture `docs/protocol/backup_v1_sample.json`, added bidirectional WebHID↔Android key normalization (`bassAmount`/`bassAmountPct`, `dynamicBassAmount`/`dynamicBassAmountPct`, etc.) in `backupSchema.js` & `BackupCodec.kt`, and wired golden-vector + shared-backup parity tests into both `webhidTuner.test.js` (`20/20` Vitest OK) and `PeqPacketCodecTest.kt`.
-11. **`WP-4b` *(implemented in working tree)*:** Synced `README.md`, `docs/guides/usb_dac_guide.md`, `docs/firmware/software.md`, `docs/firmware/current_firmware_implementation.md`, and `docs/guides/ui_and_controls_guide.md` with `v0.6.0` DSP/HID/OLED/WebHID/Android features.
-12. **Optional — `WP-4c` (Firmware Hygiene):** Split remaining `500–770 LOC` firmware files (`usb_uac.c`, `usb_hid.c`, `debug_suite.c`, `dsp_nvs.c`) with zero behavior change.
+10. **`WP-4a` *(pushed — `96c842e`, CI `5078800...` triggered)*:** Updated `docs/protocol/hid_vectors.json` (schema v2: `setDspProTone`, `extStateV060`), added shared cross-platform 8-slot fixture `docs/protocol/backup_v1_sample.json`, added bidirectional WebHID↔Android key normalization (`bassAmount`/`bassAmountPct`, `dynamicBassAmount`/`dynamicBassAmountPct`, etc.) in `backupSchema.js` & `BackupCodec.kt`, and wired golden-vector + shared-backup parity tests into both `webhidTuner.test.js` (`20/20` Vitest OK) and `PeqPacketCodecTest.kt`. Also fixed `EffectRackScreen.kt` subpackage imports (`a7bab21`).
+11. **`WP-4b` *(pushed — `eb285a3`)*:** Synced `README.md`, `docs/guides/usb_dac_guide.md`, `docs/firmware/software.md`, `docs/firmware/current_firmware_implementation.md`, and `docs/guides/ui_and_controls_guide.md` with `v0.6.0` DSP/HID/OLED/WebHID/Android features.
+12. **`WP-4c` *(implemented in working tree)*:** Split remaining `500–770 LOC` firmware files with zero behavior change:
+    - `main/usb/usb_uac.c` (`767` → `392` LOC) + `usb_descriptors.c` (`159`) + `usb_uac_spsc.c` (`238`) + `usb_internal.h` (`35`)
+    - `main/usb/usb_hid.c` (`516` → `344` LOC) + `usb_hid_reports.c` (`178`)
+    - `main/hal/debug_suite.c` (`677` → `470` LOC) + `debug_suite_log.c` (`213`) + `debug_suite_internal.h` (`45`)
+    - `main/dsp/dsp_nvs.c` (`576` → `391` LOC) + `dsp_nvs_load.c` (`201`) + `dsp_nvs_internal.h` (`17`)
+    - Updated `main/CMakeLists.txt`.

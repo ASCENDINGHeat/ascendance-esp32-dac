@@ -10,7 +10,11 @@ idf_component_register(SRCS
                            "dsp/dsp_harmonics.c"
                            "dsp/dsp_mixer_fir.c"
                            "dsp/dsp_nvs.c"
+                           "dsp/dsp_nvs_load.c"
+                           "usb/usb_descriptors.c"
+                           "usb/usb_uac_spsc.c"
                            "usb/usb_uac.c"
+                           "usb/usb_hid_reports.c"
                            "usb/usb_hid.c"
                            "ui/ui_ssd1306.c"
                            "ui/ui_oled.c"
@@ -21,6 +25,7 @@ idf_component_register(SRCS
                            "hal/hal_controls.c"
                            "hal/hal_led.c"
                            "hal/debug_suite.c"
+                           "hal/debug_suite_log.c"
                        INCLUDE_DIRS "." "audio" "dsp" "usb" "ui" "hal"
                        PRIV_REQUIRES esp_driver_i2s esp_driver_gpio esp_driver_pcnt esp_driver_i2c esp_driver_rmt esp_pm esp_timer esp_app_format nvs_flash freertos log espressif__esp_tinyusb espressif__tinyusb espressif__esp-dsp)
 
