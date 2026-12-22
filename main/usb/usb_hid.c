@@ -7,6 +7,7 @@
  */
 
 #include "usb_hid.h"
+#include "usb_internal.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -23,11 +24,9 @@
 
 #define TAG "WEBHID_PEQ"
 
-/* Invoked when host sends a report via SET_REPORT (WebHID live tuning packets) */
-void tud_hid_set_report_cb(uint8_t instance, uint8_t report_id, hid_report_type_t report_type, uint8_t const *buffer, uint16_t bufsize)
+/* Inbound 64-byte WebHID SET_REPORT command router (invoked from tud_hid_set_report_cb) */
+void webhid_hid_handle_set_report(const uint8_t *buffer, uint16_t bufsize)
 {
-    (void)instance; (void)report_id; (void)report_type;
-
     if (!buffer || bufsize < 16) {
         return;
     }

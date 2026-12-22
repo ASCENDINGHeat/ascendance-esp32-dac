@@ -33,3 +33,6 @@ const uint8_t *usb_desc_get_config(void);
 /* Lock-free SPSC ring buffer & 10.14 Async feedback (usb_uac_spsc.c) */
 void audio_spsc_request_flush(void);
 void webhid_update_async_feedback(bool nominal_only);
+
+/* Inbound 64-byte WebHID command router (usb_hid.c) */
+void webhid_hid_handle_set_report(const uint8_t *buffer, uint16_t bufsize);

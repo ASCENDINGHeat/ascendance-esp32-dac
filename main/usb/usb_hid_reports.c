@@ -3,6 +3,7 @@
  */
 
 #include "usb_hid.h"
+#include "usb_internal.h"
 
 #include <math.h>
 #include <string.h>
@@ -147,6 +148,14 @@ uint16_t tud_hid_get_report_cb(uint8_t instance, uint8_t report_id, hid_report_t
     }
     memcpy(buffer, &pkt, sizeof(pkt));
     return sizeof(pkt);
+}
+
+/* Invoked when host sends a report via SET_REPORT (WebHID live tuning packets).
+ * Defined alongside tud_hid_get_report_cb so lib__idf_main.a always pulls in usb_hid.c. */
+void tud_hid_set_report_cb(uint8_t instance, uint8_t report_id, hid_report_type_t report_type, uint8_t const *buffer, uint16_t bufsize)
+{
+    (void)instance; (void)report_id; (void)report_type;
+    webhid_hid_handle_set_report(buffer, bufsize);
 }
 
 esp_err_t webhid_peq_send_band_report_ch(uint8_t band_idx, peq_channel_t ch)
