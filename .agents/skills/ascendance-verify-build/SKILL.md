@@ -19,10 +19,14 @@ Execute only the verification steps matching the subsystems touched. Ensure Andr
   npm test
   npm run build
   ```
-- **On Android host where `/storage/emulated/0` is mounted `noexec` (`EACCES` / `ERR_DLOPEN_FAILED` on native Rollup/esbuild binaries):**
-  Copy `index.html`, `package.json`, `package-lock.json`, `vite.config.js`, `public/`, `scripts/`, `src/`, `tests/` to an executable directory under `$HOME/.cache/webhid_verify` and run `npm ci && npm test && npm run build` there, then clean up the cache directory afterward.
+- **On Android Termux (AntiGem environment):**
+  ```bash
+  cd tools/webhid_tuner
+  (ulimit -s 16384 2>/dev/null || true) && node ./node_modules/vitest/vitest.mjs run --pool=forks --no-file-parallelism
+  npm run build
+  ```
 - **Validate Built Output:**
-  Confirm `dist/index.html` contains one valid `<script>` block using `node --check`, and verify `tools/webhid_tuner/dist/` and `node_modules/` remain untracked via `git status -s`.
+  Confirm `dist/index.html` parses cleanly as JavaScript (`new Function(m[1])` on the `<script>` tag), and verify `tools/webhid_tuner/dist/` and `node_modules/` remain untracked via `git status -s`.
 
 ## 2. Android Companion (`tools/android_companion/`)
 
@@ -40,12 +44,10 @@ Execute only the verification steps matching the subsystems touched. Ensure Andr
   idf.py set-target esp32s3
   idf.py build
   ```
-- **Audit C Changes Locally First:** Check no packed-struct member address-taking (`-Waddress-of-packed-member`), no writes to forbidden GPIOs `33..37`, and OLED UI lines remain `<= 20` chars. Trigger `.github/workflows/build.yml` on push to compile under `espressif/idf:v6.1`.
+- **Audit C Changes Locally First:** Check no packed-struct member address-taking (`-Waddress-of-packed-member`), no `IRAM_ATTR`/`DRAM_ATTR` on `.h` declarations (ESP-IDF `__COUNTER__` section conflict), TinyUSB callbacks reachable from a referenced `main` TU, no writes to forbidden GPIOs `33..37`, and OLED UI lines remain `<= 20` chars.
+- **CI Workflows:** Pushing to `dev` (or any non-`main` branch) triggers `.github/workflows/debug-suite.yml`; pushing to `main` triggers path-filtered `firmware.yml`, `webhid.yml`, and `android.yml`. Append `[skip ci]` to docs-only commits.
 
 ## 4. Monitoring CI & Tagging Releases
 
-- Check CI runs via GitHub REST API if `gh` is unavailable:
-  ```bash
-  curl -s "https://api.github.com/repos/ASCENDINGHeat/ascendance-esp32-dac/actions/runs?per_page=5"
-  ```
+- Check CI trigger status via `gh run list --limit 3` (do not run `gh run watch` or block waiting for completion).
 - **Only** create/push a `vX.Y.Z` annotated release tag when the user explicitly requests a release tag (triggering `.github/workflows/release.yml` to compile firmware, signed APK, and `dist/index.html`).
