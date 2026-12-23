@@ -117,8 +117,6 @@ Each Micro-WP touches **1 subsystem**, **2–6 files**, keeps every file within 
 
 ### Post-`WP-4c` Hardening Queue (`v0.6.0` Static Audit)
 - Full remediation tracker: [`docs/reference/code_review_remediation_v0.6.0.md`](docs/reference/code_review_remediation_v0.6.0.md) (`WP-H1`..`WP-H3`: 4 `P1`, 5 `P2`, 1 `P3`; zero `P0` findings; also mirrored on `agent-bridge` board key `v0.6.0-review-audit`).
-- **Status (`WP-H1`–`WP-H3`):** Implemented in the working tree (uncommitted, awaiting user commit and push to `dev`).
-  - **WebHID (`WP-H3`):** `22/22` Vitest tests passed (`tests/webhidTuner.test.js`), `npm run build` (`esbuild` single-file `dist/index.html`, `255.6 KB`) and inline `<script>` JS syntax check passed.
-  - **Android (`WP-H3`):** `25/25` JUnit unit tests (`testDebugUnitTest`) and `lintDebug` passed locally.
-  - **Firmware (`WP-H1`, `WP-H2`):** Verified via `clang -Wall -Wextra -Werror` syntax/warning compilation, C host differential/boundary probes, and cold-start static audit (`idf.py` is unavailable locally).
-  - **CI Delegation:** ESP-IDF firmware and full CI builds (`.github/workflows/debug-suite.yml` and workflow builds) are delegated to GitHub Actions CI on push to `dev`.
+- **Status (`WP-H1`–`WP-H3`):** Done *(pushed — `ce3ba34`, CI `51294314354` green)*.
+  - **GitHub Actions (`debug-suite.yml` run `51294314354` on `ce3ba34`):** All 3 jobs passed — Debug WebHID Tuner (`9s`), Debug Android Companion APK + tests/lint (`1m48s`), and ESP32-S3 ESP-IDF v6.1 Debug Firmware (`2m26s`).
+  - **Local Checks:** WebHID `22/22` Vitest + `npm run build` (`dist/index.html`, `255.6 KB`) + inline `<script>` check passed; Android `25/25` JUnit (`testDebugUnitTest`) + `lintDebug` passed; Firmware passed `clang -Wall -Wextra -Werror`, C host differential/boundary probes, and static audit.

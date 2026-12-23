@@ -13,9 +13,9 @@ This specification tracks all 10 verified findings (`4 P1`, `5 P2`, `1 P3`) from
 
 | ID | Scope | Priority | Findings Covered | Status |
 | :--- | :--- | :--- | :--- | :--- |
-| **`WP-H1`** | Firmware DSP, Concurrency & Debug Suite | **P1 (High)** | #1 (`debug_suite_log.c` race), #4 (`dsp_rt_pipeline.c` spinlock), #5 (`DSP Modules:` truncation), #8 (`dsp_curve_preamp.c` narrow peaks) | `[x] Implemented (Static Audit + Host C Verified; CI Pending)` |
-| **`WP-H2`** | Firmware OLED ↔ HID State & Menu Sync | **P1 (High)** | #2 (`usb_hid.c` unsaved `*` badge sync), #7 (`ui_menu_ctrl.c` HID notify), #10 (`step_tone_db_x10` rounding) | `[x] Implemented (Static Audit + Host C Verified; CI Pending)` |
-| **`WP-H3`** | WebHID & Android Backup/Restore & Races | **P1 (High)** | #3 (8-slot restore `activeSlotIdx` + `0x0C` Power Config), #6 (`pushLocalPresetToSlot` race), #9 (`encodeSetDspPro` partial tone) | `[x] Done (WebHID 22/22 & Android 25/25 + lintDebug Verified; CI Pending)` |
+| **`WP-H1`** | Firmware DSP, Concurrency & Debug Suite | **P1 (High)** | #1 (`debug_suite_log.c` race), #4 (`dsp_rt_pipeline.c` spinlock), #5 (`DSP Modules:` truncation), #8 (`dsp_curve_preamp.c` narrow peaks) | `[x] Done (CI 51294314354 green — ce3ba34)` |
+| **`WP-H2`** | Firmware OLED ↔ HID State & Menu Sync | **P1 (High)** | #2 (`usb_hid.c` unsaved `*` badge sync), #7 (`ui_menu_ctrl.c` HID notify), #10 (`step_tone_db_x10` rounding) | `[x] Done (CI 51294314354 green — ce3ba34)` |
+| **`WP-H3`** | WebHID & Android Backup/Restore & Races | **P1 (High)** | #3 (8-slot restore `activeSlotIdx` + `0x0C` Power Config), #6 (`pushLocalPresetToSlot` race), #9 (`encodeSetDspPro` partial tone) | `[x] Done (CI 51294314354 green — ce3ba34)` |
 
 ---
 
@@ -47,7 +47,7 @@ This specification tracks all 10 verified findings (`4 P1`, `5 P2`, `1 P3`) from
 - [x] `debug_log_vprintf_hook()` uses no shared unlocked static buffer and streams full `DSP Modules:` lines without truncating `tone=` or `mix(...)`.
 - [x] `consume_pending_updates_core1()` executes biquad/harmonics staging outside `s_peq_lock`.
 - [x] `compute_auto_preamp_db()` accurately captures narrow high-Q peaking boosts while preserving the `-18.0 dB` cap.
-- [ ] ESP-IDF v6.1 Debug Suite CI (`debug-suite.yml`) builds cleanly *(local `idf.py` is unavailable; ESP-IDF CI build delegated to GitHub Actions CI on push to `dev` — verified locally via `clang -Wall -Wextra -Werror`, Gate 2 static audit, and C host differential probes)*.
+- [x] ESP-IDF v6.1 Debug Suite CI (`debug-suite.yml`) builds cleanly *(`debug-suite.yml` run `51294314354` green on `ce3ba34` — ESP32-S3 ESP-IDF v6.1 firmware passed in `2m26s`; also verified locally via `clang -Wall -Wextra -Werror`, Gate 2 static audit, and C host differential probes)*.
 
 ---
 
@@ -77,7 +77,7 @@ This specification tracks all 10 verified findings (`4 P1`, `5 P2`, `1 P3`) from
 - [x] Editing via WebHID/Android sets OLED `Save to DAC *`; saving via `0x05` (and `0x06`, active-slot `0x0D`, Schema B `0x02` save) clears `*` in `usb_hid.c`.
 - [x] Toggling any OLED menu DSP/view/slot item (and playback `BTN2_CLICK` / `BTN2_DOUBLE_CLICK` / `BTN1_LONG_PRESS` in `ui_menu_ctrl.c`) emits `0xFD` to connected HID clients.
 - [x] `step_tone_db_x10(-5)` steps to `0` (`0.0 dB`), and `step_tone_db_x10(60)` wraps to `-60` (`-6.0 dB`).
-- [ ] ESP-IDF v6.1 Debug Suite CI (`debug-suite.yml`) builds cleanly *(local `idf.py` is unavailable; ESP-IDF CI build delegated to GitHub Actions CI on push to `dev` — verified locally via `clang -Wall -Wextra -Werror`, Gate 2 static audit, and C host boundary test)*.
+- [x] ESP-IDF v6.1 Debug Suite CI (`debug-suite.yml`) builds cleanly *(`debug-suite.yml` run `51294314354` green on `ce3ba34` — ESP32-S3 ESP-IDF v6.1 firmware passed in `2m26s`; also verified locally via `clang -Wall -Wextra -Werror`, Gate 2 static audit, and C host boundary test)*.
 
 ---
 
@@ -114,4 +114,4 @@ This specification tracks all 10 verified findings (`4 P1`, `5 P2`, `1 P3`) from
 - [x] Restoring `docs/protocol/backup_v1_sample.json` selects `activeSlotIdx = 1` before final `0x05` Save and sends `0x0C` (`autoMuteSec = 15`, `oledDimSec = 90`), and offline restore selects the slot matching `parsed.activeSlotIdx`.
 - [x] Android `pushLocalPresetToSlot()` completes all `sendStatePackets()` calls before `renameActiveSlot()` and `buildSaveToPreset()`.
 - [x] `encodeSetDspPro({ toneBassDb: 2.0 })` without `toneTrebleDb` leaves bit `0x80` clear; passing both sets bit `0x80`.
-- [x] WebHID (`22/22` Vitest + `npm run build` + inline `<script>` syntax check) and Android (`25/25` JUnit `testDebugUnitTest` + `lintDebug`) passed locally; full Android/Firmware CI build delegated to GitHub Actions CI on push to `dev`.
+- [x] WebHID (`22/22` Vitest + `npm run build` + inline `<script>` syntax check) and Android (`25/25` JUnit `testDebugUnitTest` + `lintDebug`) passed locally; `Build ASCENDANCE Debug Suite` CI run `51294314354` passed green on `ce3ba34` (WebHID `9s`, Android `1m48s`, ESP-IDF v6.1 Firmware `2m26s`).
