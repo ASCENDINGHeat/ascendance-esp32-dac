@@ -915,6 +915,27 @@ class PeqPacketCodecTest {
     }
 
     @Test
+    fun omitsToneBit0x80WhenIncludeToneIsFalseAndEncodesPowerConfig() {
+        val noTonePkt = PeqPacketCodec.buildSetDspPro(
+            DspProConfig(
+                tpdfDitherEnabled = true,
+                toneBassDb = 3.5f,
+                toneTrebleDb = -4.5f
+            ),
+            oledViewOverride = 0xFF,
+            includeTone = false
+        )
+        assertEquals(0, noTonePkt[3].toInt() and 0x80)
+        assertEquals(0, noTonePkt[12].toInt())
+        assertEquals(0, noTonePkt[13].toInt())
+
+        val pwrBb = ByteBuffer.wrap(PeqPacketCodec.buildSetPowerConfig(15, 90)).order(ByteOrder.LITTLE_ENDIAN)
+        assertEquals(PeqPacketCodec.CMD_SET_POWER_CFG, pwrBb.get(2).toInt() and 0xFF)
+        assertEquals(15, pwrBb.getShort(6).toInt() and 0xFFFF)
+        assertEquals(90, pwrBb.getShort(10).toInt() and 0xFFFF)
+    }
+
+    @Test
     fun createsGeqLayoutAndRoundTrips8SlotBackupSchema() {
         val geq = DspDefaults.createGeqBands()
         assertEquals(10, geq.size)

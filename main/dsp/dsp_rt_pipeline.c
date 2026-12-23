@@ -16,6 +16,14 @@ static float    s_vu_rms_rt_l   = 0.0f;
 static float    s_vu_rms_rt_r   = 0.0f;
 static uint32_t s_fft_wr        = 0U;
 
+/* Core 1-private snapshot BSS buffers for lock-minimized pending staging */
+static biquad_state_t s_snap_biquads_l[PEQ_MAX_BANDS];
+static biquad_state_t s_snap_biquads_r[PEQ_MAX_BANDS];
+static biquad_state_t s_snap_tone_bq[2];
+static biquad_state_t s_snap_loudness_bq[2];
+static harm_rt_t      s_snap_harm;
+static mixer_rt_t     s_snap_mixer;
+
 static void consume_pending_updates_core1(void)
 {
     int sr_for_rebuild = 0;
@@ -26,6 +34,24 @@ static void consume_pending_updates_core1(void)
     bool do_fir_toggle = false;
     bool reset_limiter_delay = false;
 
+    bool do_peq_stage = false;
+    int snap_nb_l = 0, snap_nb_r = 0;
+    float snap_preamp = 1.0f;
+    bool snap_is_flat = true;
+    bool snap_tone_en = false;
+    bool snap_loud_en = false;
+    float snap_xfade_step = 0.0f;
+    bool snap_peq_reset = false;
+    int snap_sr = 0;
+
+    bool do_harm_stage = false;
+    float snap_harm_step = 0.0f;
+    bool snap_harm_reset = false;
+
+    bool do_mixer_stage = false;
+    float snap_mixer_step = 0.0f;
+    bool snap_mixer_reset = false;
+
     taskENTER_CRITICAL(&s_peq_lock);
     if (s_pending_limiter_enabled != s_limiter_rt_en) {
         bool prev_lim = s_limiter_rt_en;
@@ -35,97 +61,36 @@ static void consume_pending_updates_core1(void)
         }
     }
     if (s_pending_update && (!s_in_crossfade || s_pending_reset_states)) {
-        for (int i = 0; i < PEQ_MAX_BANDS; i++) {
-            biquad_stage_target_ch(&s_target_biquads_l[i], &s_pending_biquads_l[i],
-                                   &s_active_biquads_l[i], false, s_pending_reset_states, s_in_crossfade);
-            biquad_stage_target_ch(&s_target_biquads_r[i], &s_pending_biquads_r[i],
-                                   &s_active_biquads_r[i], true, s_pending_reset_states, s_in_crossfade);
-        }
-        for (int t = 0; t < 2; t++) {
-            biquad_stage_target_ch(&s_target_tone_l[t], &s_pending_tone_bq[t],
-                                   &s_active_tone_l[t], false, s_pending_reset_states, s_in_crossfade);
-            biquad_stage_target_ch(&s_target_tone_r[t], &s_pending_tone_bq[t],
-                                   &s_active_tone_r[t], true, s_pending_reset_states, s_in_crossfade);
-        }
-        for (int l = 0; l < 2; l++) {
-            biquad_stage_target_ch(&s_target_loudness_l[l], &s_pending_loudness_bq[l],
-                                   &s_active_loudness_l[l], false, s_pending_reset_states, s_in_crossfade);
-            biquad_stage_target_ch(&s_target_loudness_r[l], &s_pending_loudness_bq[l],
-                                   &s_active_loudness_r[l], true, s_pending_reset_states, s_in_crossfade);
-        }
-        s_target_num_bands_l = s_pending_num_bands_l;
-        s_target_num_bands_r = s_pending_num_bands_r;
-        s_target_preamp_linear = s_pending_preamp_linear;
-        s_target_is_flat = s_pending_is_flat;
-        s_target_tone_en = s_pending_tone_active;
-        s_target_loudness_en = s_pending_loudness_active;
-        s_crossfade_step = s_pending_crossfade_step;
-        s_crossfade_progress = 0.0f;
-        s_in_crossfade = true;
+        do_peq_stage = true;
+        memcpy(s_snap_biquads_l, s_pending_biquads_l, sizeof(s_snap_biquads_l));
+        memcpy(s_snap_biquads_r, s_pending_biquads_r, sizeof(s_snap_biquads_r));
+        memcpy(s_snap_tone_bq, s_pending_tone_bq, sizeof(s_snap_tone_bq));
+        memcpy(s_snap_loudness_bq, s_pending_loudness_bq, sizeof(s_snap_loudness_bq));
+        snap_nb_l = s_pending_num_bands_l;
+        snap_nb_r = s_pending_num_bands_r;
+        snap_preamp = s_pending_preamp_linear;
+        snap_is_flat = s_pending_is_flat;
+        snap_tone_en = s_pending_tone_active;
+        snap_loud_en = s_pending_loudness_active;
+        snap_xfade_step = s_pending_crossfade_step;
+        snap_peq_reset = s_pending_reset_states;
+        snap_sr = s_sample_rate;
         s_pending_update = false;
         s_pending_reset_states = false;
-
-        if (s_sample_rate != s_rt_sr) {
-            sr_for_rebuild = s_sample_rate;
-        }
     }
     if (s_harm_pending_update && (!s_harm_in_crossfade || s_harm_pending_reset_states)) {
-        bool rst = s_harm_pending_reset_states;
-        s_harm_target.bass_active = s_harm_pending.bass_active;
-        s_harm_target.exc_active = s_harm_pending.exc_active;
-        s_harm_target.exc_mode = s_harm_pending.exc_mode;
-        s_harm_target.bass_mix = s_harm_pending.bass_mix;
-        s_harm_target.exc_mix = s_harm_pending.exc_mix;
-        s_harm_target.use_oversampling = s_harm_pending.use_oversampling;
-
-        stage_harm_biquad_target(&s_harm_target.bass_pre_lpf, &s_harm_pending.bass_pre_lpf,
-                                 &s_harm_active.bass_pre_lpf, rst, s_harm_in_crossfade);
-        stage_harm_biquad_target(&s_harm_target.bass_post_lpf, &s_harm_pending.bass_post_lpf,
-                                 &s_harm_active.bass_post_lpf, rst, s_harm_in_crossfade);
-        stage_harm_biquad_target(&s_harm_target.exc_pre_hpf, &s_harm_pending.exc_pre_hpf,
-                                 &s_harm_active.exc_pre_hpf, rst, s_harm_in_crossfade);
-        stage_harm_biquad_target(&s_harm_target.exc_post_hpf, &s_harm_pending.exc_post_hpf,
-                                 &s_harm_active.exc_post_hpf, rst, s_harm_in_crossfade);
-
-        s_harm_target.bass_dc.r = s_harm_pending.bass_dc.r;
-        s_harm_target.exc_dc.r = s_harm_pending.exc_dc.r;
-        if (rst) {
-            s_harm_target.bass_dc.x1_l = 0.0f; s_harm_target.bass_dc.y1_l = 0.0f;
-            s_harm_target.bass_dc.x1_r = 0.0f; s_harm_target.bass_dc.y1_r = 0.0f;
-            s_harm_target.exc_dc.x1_l = 0.0f;  s_harm_target.exc_dc.y1_l = 0.0f;
-            s_harm_target.exc_dc.x1_r = 0.0f;  s_harm_target.exc_dc.y1_r = 0.0f;
-            memset(&s_harm_target.exc_os_l, 0, sizeof(s_harm_target.exc_os_l));
-            memset(&s_harm_target.exc_os_r, 0, sizeof(s_harm_target.exc_os_r));
-        } else if (!s_harm_in_crossfade) {
-            s_harm_target.bass_dc.x1_l = s_harm_active.bass_dc.x1_l;
-            s_harm_target.bass_dc.y1_l = s_harm_active.bass_dc.y1_l;
-            s_harm_target.bass_dc.x1_r = s_harm_active.bass_dc.x1_r;
-            s_harm_target.bass_dc.y1_r = s_harm_active.bass_dc.y1_r;
-            s_harm_target.exc_dc.x1_l = s_harm_active.exc_dc.x1_l;
-            s_harm_target.exc_dc.y1_l = s_harm_active.exc_dc.y1_l;
-            s_harm_target.exc_dc.x1_r = s_harm_active.exc_dc.x1_r;
-            s_harm_target.exc_dc.y1_r = s_harm_active.exc_dc.y1_r;
-            s_harm_target.exc_os_l = s_harm_active.exc_os_l;
-            s_harm_target.exc_os_r = s_harm_active.exc_os_r;
-        }
-
-        s_harm_crossfade_step = s_harm_pending_crossfade_step;
-        s_harm_crossfade_progress = 0.0f;
-        s_harm_in_crossfade = true;
+        do_harm_stage = true;
+        s_snap_harm = s_harm_pending;
+        snap_harm_step = s_harm_pending_crossfade_step;
+        snap_harm_reset = s_harm_pending_reset_states;
         s_harm_pending_update = false;
         s_harm_pending_reset_states = false;
     }
     if (s_pending_mixer_update && (!s_mixer_in_crossfade || s_pending_mixer_reset)) {
-        bool mix_rst = s_pending_mixer_reset;
-        s_mixer_target = s_pending_mixer_rt;
-        if (mix_rst || !s_mixer_active.crossfeed_en) {
-            memset(&s_cf_target, 0, sizeof(s_cf_target));
-        } else if (!s_mixer_in_crossfade) {
-            s_cf_target = s_cf_active;
-        }
-        s_mixer_xfade_step = (s_pending_mixer_step > 0.0f) ? s_pending_mixer_step : s_crossfade_step;
-        s_mixer_xfade_progress = 0.0f;
-        s_mixer_in_crossfade = true;
+        do_mixer_stage = true;
+        s_snap_mixer = s_pending_mixer_rt;
+        snap_mixer_step = s_pending_mixer_step;
+        snap_mixer_reset = s_pending_mixer_reset;
         s_pending_mixer_update = false;
         s_pending_mixer_reset = false;
     }
@@ -133,8 +98,8 @@ static void consume_pending_updates_core1(void)
         do_fir_coeffs = true;
         sr_for_fir = s_sample_rate;
         fir_en_snap = (s_fir_enabled && !s_ab_bypass);
-        fir_tl = s_fir_taps_l;
-        fir_tr = s_fir_taps_r;
+        fir_tl = (s_fir_taps_l <= PEQ_FIR_MAX_TAPS_48K) ? s_fir_taps_l : PEQ_FIR_MAX_TAPS_48K;
+        fir_tr = (s_fir_taps_r <= PEQ_FIR_MAX_TAPS_48K) ? s_fir_taps_r : PEQ_FIR_MAX_TAPS_48K;
         if (fir_tl > 0) {
             memcpy(s_fir_coeffs_l, s_fir_upload_l, sizeof(float) * fir_tl);
         }
@@ -153,6 +118,99 @@ static void consume_pending_updates_core1(void)
         s_pending_wake_ramp = false;
     }
     taskEXIT_CRITICAL(&s_peq_lock);
+
+    if (do_peq_stage) {
+        bool prev_xfade = s_in_crossfade;
+        for (int i = 0; i < PEQ_MAX_BANDS; i++) {
+            biquad_stage_target_ch(&s_target_biquads_l[i], &s_snap_biquads_l[i],
+                                   &s_active_biquads_l[i], false, snap_peq_reset, prev_xfade);
+            biquad_stage_target_ch(&s_target_biquads_r[i], &s_snap_biquads_r[i],
+                                   &s_active_biquads_r[i], true, snap_peq_reset, prev_xfade);
+        }
+        for (int t = 0; t < 2; t++) {
+            biquad_stage_target_ch(&s_target_tone_l[t], &s_snap_tone_bq[t],
+                                   &s_active_tone_l[t], false, snap_peq_reset, prev_xfade);
+            biquad_stage_target_ch(&s_target_tone_r[t], &s_snap_tone_bq[t],
+                                   &s_active_tone_r[t], true, snap_peq_reset, prev_xfade);
+        }
+        for (int l = 0; l < 2; l++) {
+            biquad_stage_target_ch(&s_target_loudness_l[l], &s_snap_loudness_bq[l],
+                                   &s_active_loudness_l[l], false, snap_peq_reset, prev_xfade);
+            biquad_stage_target_ch(&s_target_loudness_r[l], &s_snap_loudness_bq[l],
+                                   &s_active_loudness_r[l], true, snap_peq_reset, prev_xfade);
+        }
+        s_target_num_bands_l = snap_nb_l;
+        s_target_num_bands_r = snap_nb_r;
+        s_target_preamp_linear = snap_preamp;
+        s_target_is_flat = snap_is_flat;
+        s_target_tone_en = snap_tone_en;
+        s_target_loudness_en = snap_loud_en;
+        s_crossfade_step = snap_xfade_step;
+        s_crossfade_progress = 0.0f;
+        s_in_crossfade = true;
+
+        if (snap_sr != s_rt_sr) {
+            sr_for_rebuild = snap_sr;
+        }
+    }
+
+    if (do_harm_stage) {
+        bool prev_harm_xfade = s_harm_in_crossfade;
+        s_harm_target.bass_active = s_snap_harm.bass_active;
+        s_harm_target.exc_active = s_snap_harm.exc_active;
+        s_harm_target.exc_mode = s_snap_harm.exc_mode;
+        s_harm_target.bass_mix = s_snap_harm.bass_mix;
+        s_harm_target.exc_mix = s_snap_harm.exc_mix;
+        s_harm_target.use_oversampling = s_snap_harm.use_oversampling;
+
+        stage_harm_biquad_target(&s_harm_target.bass_pre_lpf, &s_snap_harm.bass_pre_lpf,
+                                 &s_harm_active.bass_pre_lpf, snap_harm_reset, prev_harm_xfade);
+        stage_harm_biquad_target(&s_harm_target.bass_post_lpf, &s_snap_harm.bass_post_lpf,
+                                 &s_harm_active.bass_post_lpf, snap_harm_reset, prev_harm_xfade);
+        stage_harm_biquad_target(&s_harm_target.exc_pre_hpf, &s_snap_harm.exc_pre_hpf,
+                                 &s_harm_active.exc_pre_hpf, snap_harm_reset, prev_harm_xfade);
+        stage_harm_biquad_target(&s_harm_target.exc_post_hpf, &s_snap_harm.exc_post_hpf,
+                                 &s_harm_active.exc_post_hpf, snap_harm_reset, prev_harm_xfade);
+
+        s_harm_target.bass_dc.r = s_snap_harm.bass_dc.r;
+        s_harm_target.exc_dc.r = s_snap_harm.exc_dc.r;
+        if (snap_harm_reset) {
+            s_harm_target.bass_dc.x1_l = 0.0f; s_harm_target.bass_dc.y1_l = 0.0f;
+            s_harm_target.bass_dc.x1_r = 0.0f; s_harm_target.bass_dc.y1_r = 0.0f;
+            s_harm_target.exc_dc.x1_l = 0.0f;  s_harm_target.exc_dc.y1_l = 0.0f;
+            s_harm_target.exc_dc.x1_r = 0.0f;  s_harm_target.exc_dc.y1_r = 0.0f;
+            memset(&s_harm_target.exc_os_l, 0, sizeof(s_harm_target.exc_os_l));
+            memset(&s_harm_target.exc_os_r, 0, sizeof(s_harm_target.exc_os_r));
+        } else if (!prev_harm_xfade) {
+            s_harm_target.bass_dc.x1_l = s_harm_active.bass_dc.x1_l;
+            s_harm_target.bass_dc.y1_l = s_harm_active.bass_dc.y1_l;
+            s_harm_target.bass_dc.x1_r = s_harm_active.bass_dc.x1_r;
+            s_harm_target.bass_dc.y1_r = s_harm_active.bass_dc.y1_r;
+            s_harm_target.exc_dc.x1_l = s_harm_active.exc_dc.x1_l;
+            s_harm_target.exc_dc.y1_l = s_harm_active.exc_dc.y1_l;
+            s_harm_target.exc_dc.x1_r = s_harm_active.exc_dc.x1_r;
+            s_harm_target.exc_dc.y1_r = s_harm_active.exc_dc.y1_r;
+            s_harm_target.exc_os_l = s_harm_active.exc_os_l;
+            s_harm_target.exc_os_r = s_harm_active.exc_os_r;
+        }
+
+        s_harm_crossfade_step = snap_harm_step;
+        s_harm_crossfade_progress = 0.0f;
+        s_harm_in_crossfade = true;
+    }
+
+    if (do_mixer_stage) {
+        bool prev_mixer_xfade = s_mixer_in_crossfade;
+        s_mixer_target = s_snap_mixer;
+        if (snap_mixer_reset || !s_mixer_active.crossfeed_en) {
+            memset(&s_cf_target, 0, sizeof(s_cf_target));
+        } else if (!prev_mixer_xfade) {
+            s_cf_target = s_cf_active;
+        }
+        s_mixer_xfade_step = (snap_mixer_step > 0.0f) ? snap_mixer_step : s_crossfade_step;
+        s_mixer_xfade_progress = 0.0f;
+        s_mixer_in_crossfade = true;
+    }
 
     if (reset_limiter_delay) {
         memset(s_la_buf_l, 0, sizeof(s_la_buf_l));

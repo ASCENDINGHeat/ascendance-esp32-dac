@@ -35,8 +35,10 @@ static int current_menu_item_count(void)
 
 static int8_t step_tone_db_x10(int8_t cur)
 {
-    int next = ((cur / 10) * 10) + 10;
+    int floored = (cur >= 0) ? ((cur / 10) * 10) : (((cur - 9) / 10) * 10);
+    int next = floored + 10;
     if (next > 60) next = -60;
+    if (next < -60) next = -60;
     return (int8_t)next;
 }
 
@@ -186,10 +188,12 @@ static void handle_playback_event(const control_event_t *evt)
     }
     case CONTROL_EVT_BTN2_CLICK: {
         peq_dsp_cycle_preset();
+        oled_display_set_unsaved_dirty(true);
         char pname[24];
         peq_dsp_get_current_preset(pname);
         oled_display_show_eq_overlay(pname);
         ui_ctrl_update_playback_ui();
+        webhid_peq_notify_state_changed();
         break;
     }
     case CONTROL_EVT_BTN2_DOUBLE_CLICK: {
@@ -199,6 +203,7 @@ static void handle_playback_event(const control_event_t *evt)
         oled_display_set_unsaved_dirty(true);
         static const char *view_labels[OLED_VIEW_COUNT] = { "View: HUD", "View: EQ Curve", "View: VU Meter", "View: Split", "View: Spectrum" };
         oled_display_show_eq_overlay(view_labels[next_view]);
+        webhid_peq_notify_state_changed();
         break;
     }
     case CONTROL_EVT_BTN1_LONG_PRESS: {
@@ -206,9 +211,11 @@ static void handle_playback_event(const control_event_t *evt)
         peq_preset_id_t cur = peq_dsp_get_current_preset(pname);
         peq_preset_id_t prev = (cur + PEQ_USER_SLOT_COUNT - 1) % PEQ_USER_SLOT_COUNT;
         peq_dsp_select_preset(prev);
+        oled_display_set_unsaved_dirty(true);
         peq_dsp_get_current_preset(pname);
         oled_display_show_eq_overlay(pname);
         ui_ctrl_update_playback_ui();
+        webhid_peq_notify_state_changed();
         break;
     }
     default:
@@ -262,11 +269,11 @@ static void handle_menu_click_eq(void)
         break;
     case MENU_EQ_PRESET:
         peq_dsp_cycle_preset();
-        menu_commit_change(true, false);
+        menu_commit_change(true, true);
         break;
     case MENU_EQ_AB_BYPASS:
         peq_dsp_set_ab_bypass(!peq_dsp_get_ab_bypass());
-        menu_commit_change(true, false);
+        menu_commit_change(true, true);
         break;
     case MENU_EQ_PREAMP: {
         peq_profile_t prof;
@@ -274,7 +281,7 @@ static void handle_menu_click_eq(void)
         float g = prof.preamp_gain_db - 2.0f;
         if (g < -6.5f) g = 0.0f;
         peq_dsp_set_preamp(g);
-        menu_commit_change(true, false);
+        menu_commit_change(true, true);
         break;
     }
     case MENU_EQ_AUTO_PREAMP:
@@ -335,7 +342,7 @@ static void handle_menu_click_tone_dsp(void)
     case MENU_TONE_LOUDNESS: {
         peq_loudness_mode_t next_ld = (peq_loudness_mode_t)((peq_dsp_get_loudness_mode() + 1) % PEQ_LOUDNESS_COUNT);
         peq_dsp_set_loudness_mode(next_ld);
-        menu_commit_change(true, false);
+        menu_commit_change(true, true);
         break;
     }
     case MENU_TONE_CROSSFEED: {
@@ -349,12 +356,12 @@ static void handle_menu_click_tone_dsp(void)
             }
             peq_dsp_set_mixer(&mixer);
         }
-        menu_commit_change(false, false);
+        menu_commit_change(false, true);
         break;
     }
     case MENU_TONE_LIMITER:
         peq_dsp_set_limiter_enabled(!peq_dsp_is_limiter_enabled());
-        menu_commit_change(false, false);
+        menu_commit_change(false, true);
         break;
     case MENU_TONE_BACK:
         menu_return_to_root();
@@ -390,7 +397,7 @@ static void handle_menu_click_output_sys(void)
         oled_playback_view_t nv = (oled_playback_view_t)((oled_display_get_playback_view() + 1) % OLED_VIEW_COUNT);
         peq_dsp_set_oled_view((uint8_t)nv);
         oled_display_set_playback_view(nv);
-        menu_commit_change(false, false);
+        menu_commit_change(false, true);
         break;
     }
     case MENU_SYS_AUDIO_SRC:

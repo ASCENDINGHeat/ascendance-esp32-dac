@@ -188,7 +188,7 @@ export function encodeSetHarmonics(cfg) {
 export function encodeSetDspPro(cfg = {}, oledViewOverride = 0xff) {
   const merged = { ...DEFAULT_DSP_PRO, ...(cfg || {}) };
   const hasTone =
-    Boolean(cfg) && (cfg.toneBassDb !== undefined || cfg.toneTrebleDb !== undefined);
+    Boolean(cfg) && cfg.toneBassDb !== undefined && cfg.toneTrebleDb !== undefined;
   const { buffer, view } = makeReport();
   view.setUint8(2, CMD_SET_DSP_PRO);
   const trimLvl = Math.round(clamp(Number(merged.outputTrimLevel) || 0, 0, 3));

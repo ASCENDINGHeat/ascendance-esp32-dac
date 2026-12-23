@@ -5,6 +5,7 @@ import {
   CH_LINKED,
   encodeDynamicsConfig,
   encodeMixerConfig,
+  encodePowerConfig,
   encodePreampLive,
   encodeRenameSlot,
   encodeSaveToPreset,
@@ -27,6 +28,85 @@ import {
 import { buildFullBackupPayload, parseFullBackupJson } from '../io/backupSchema.js';
 
 const sleepMs = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+export async function restoreParsedBackup({
+  parsed,
+  connected,
+  sendReport,
+  fetchAllSlotState,
+  pushProfileToDac,
+  setSlotNames,
+  setMixer,
+  setDynamics,
+  setHarmonics,
+  setDspPro,
+  setActiveSlotIdx,
+  setLinkedStereo,
+  setSelectedChannel,
+  setPreampDb,
+  setLeftBands,
+  setRightBands,
+  onMarkClean,
+  delayFn = sleepMs,
+}) {
+  for (const slot of parsed.slots) {
+    if (connected) {
+      await sendReport(encodeSelectProfile(slot.slotIdx));
+      await delayFn(50);
+      await pushProfileToDac({
+        linked: slot.linkedStereo,
+        preamp: slot.preampDb,
+        left: slot.leftBands,
+        right: slot.rightBands,
+      });
+      await sendReport(encodeRenameSlot(slot.slotIdx, slot.name));
+      await sendReport(encodeSaveToPreset());
+      await delayFn(40);
+    }
+    setSlotNames((prev) => prev.map((n, i) => (i === slot.slotIdx ? slot.name : n)));
+  }
+
+  if (parsed.global.mixer) {
+    setMixer(parsed.global.mixer);
+    if (connected) await sendReport(encodeMixerConfig(parsed.global.mixer));
+  }
+  if (parsed.global.dynamics) {
+    setDynamics(parsed.global.dynamics);
+    if (connected) {
+      await sendReport(encodeDynamicsConfig(parsed.global.dynamics));
+      await sendReport(
+        encodePowerConfig(
+          parsed.global.dynamics.autoMuteSec,
+          parsed.global.dynamics.oledDimSec
+        )
+      );
+    }
+  }
+  if (parsed.global.harmonics) {
+    setHarmonics(parsed.global.harmonics);
+    if (connected) await sendReport(encodeSetHarmonics(parsed.global.harmonics));
+  }
+  if (parsed.global.dspPro) {
+    setDspPro(parsed.global.dspPro);
+    if (connected) await sendReport(encodeSetDspPro(parsed.global.dspPro));
+  }
+  if (connected) {
+    await sendReport(encodeSelectProfile(parsed.activeSlotIdx));
+    await delayFn(60);
+    await sendReport(encodeSaveToPreset());
+    await fetchAllSlotState();
+  } else {
+    const targetSlot =
+      parsed.slots.find((s) => s.slotIdx === parsed.activeSlotIdx) || parsed.slots[0];
+    setActiveSlotIdx(targetSlot.slotIdx);
+    setLinkedStereo(targetSlot.linkedStereo);
+    setSelectedChannel(targetSlot.linkedStereo ? CH_LINKED : CH_LEFT);
+    setPreampDb(targetSlot.preampDb);
+    setLeftBands(targetSlot.leftBands);
+    setRightBands(targetSlot.rightBands);
+  }
+  onMarkClean?.(true);
+}
 
 export function usePresetTransfer({
   hidDeviceRef,
@@ -164,53 +244,25 @@ export function usePresetTransfer({
         }
 
         const connected = Boolean(hidDeviceRef.current?.opened);
-        for (const slot of parsed.slots) {
-          if (connected) {
-            await sendReport(encodeSelectProfile(slot.slotIdx));
-            await sleepMs(50);
-            await pushProfileToDac({
-              linked: slot.linkedStereo,
-              preamp: slot.preampDb,
-              left: slot.leftBands,
-              right: slot.rightBands,
-            });
-            await sendReport(encodeRenameSlot(slot.slotIdx, slot.name));
-            await sendReport(encodeSaveToPreset());
-            await sleepMs(40);
-          }
-          setSlotNames((prev) => prev.map((n, i) => (i === slot.slotIdx ? slot.name : n)));
-        }
-
-        if (parsed.global.mixer) {
-          setMixer(parsed.global.mixer);
-          if (connected) await sendReport(encodeMixerConfig(parsed.global.mixer));
-        }
-        if (parsed.global.dynamics) {
-          setDynamics(parsed.global.dynamics);
-          if (connected) await sendReport(encodeDynamicsConfig(parsed.global.dynamics));
-        }
-        if (parsed.global.harmonics) {
-          setHarmonics(parsed.global.harmonics);
-          if (connected) await sendReport(encodeSetHarmonics(parsed.global.harmonics));
-        }
-        if (parsed.global.dspPro) {
-          setDspPro(parsed.global.dspPro);
-          if (connected) await sendReport(encodeSetDspPro(parsed.global.dspPro));
-        }
-        if (connected) {
-          await sendReport(encodeSaveToPreset());
-          await sendReport(encodeSelectProfile(parsed.activeSlotIdx));
-          await fetchAllSlotState();
-        } else {
-          const first = parsed.slots[0];
-          setActiveSlotIdx(first.slotIdx);
-          setLinkedStereo(first.linkedStereo);
-          setSelectedChannel(first.linkedStereo ? CH_LINKED : CH_LEFT);
-          setPreampDb(first.preampDb);
-          setLeftBands(first.leftBands);
-          setRightBands(first.rightBands);
-        }
-        onMarkClean?.(true);
+        await restoreParsedBackup({
+          parsed,
+          connected,
+          sendReport,
+          fetchAllSlotState,
+          pushProfileToDac,
+          setSlotNames,
+          setMixer,
+          setDynamics,
+          setHarmonics,
+          setDspPro,
+          setActiveSlotIdx,
+          setLinkedStereo,
+          setSelectedChannel,
+          setPreampDb,
+          setLeftBands,
+          setRightBands,
+          onMarkClean,
+        });
         appendLog(`Restored ${parsed.slots.length}-slot backup from ${file.name}.`);
       } catch (err) {
         alert(`Backup restore error: ${err.message}`);

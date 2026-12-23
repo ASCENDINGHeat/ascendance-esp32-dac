@@ -1,6 +1,6 @@
 # Project ASCENDANCE — Session Handover (`v0.6.0` & Debug Suite)
 
-**Last Updated:** 2026-12-22
+**Last Updated:** 2026-12-23
 **Active Branch:** `dev` (pushed through `d2e5056`; all `WP-0`..`WP-4c` complete)
 **Latest CI Status:** Pushed `WP-4c` (`7702ce5`) + ESP-IDF v6.1 header attribute fix (`693262b`) + TinyUSB linker reachability fix (`d2e5056`) to `dev` (`debug-suite.yml`, CI run `5097937...` triggered).
 **Hardware Constraint (CRITICAL):** On-board CH340/CH430P USB-UART bridge is **dead**. Firmware is flashed via ESP32-S3 native USB-Serial/JTAG Download Mode (`GPIO 19/20`), and TinyUSB owns `GPIO 19/20` once booted — therefore **HID (`EP 0x02`/`0x82`) is the sole live diagnostic/log channel** (never add USB CDC, which would exhaust ESP32-S3's `1,024 B` shared DWC2 FIFO).
@@ -114,3 +114,11 @@ Each Micro-WP touches **1 subsystem**, **2–6 files**, keeps every file within 
     - `main/hal/debug_suite.c` (`677` → `470` LOC) + `debug_suite_log.c` (`213`) + `debug_suite_internal.h` (`45`)
     - `main/dsp/dsp_nvs.c` (`576` → `391` LOC) + `dsp_nvs_load.c` (`201`) + `dsp_nvs_internal.h` (`17`)
     - Updated `main/CMakeLists.txt`.
+
+### Post-`WP-4c` Hardening Queue (`v0.6.0` Static Audit)
+- Full remediation tracker: [`docs/reference/code_review_remediation_v0.6.0.md`](docs/reference/code_review_remediation_v0.6.0.md) (`WP-H1`..`WP-H3`: 4 `P1`, 5 `P2`, 1 `P3`; zero `P0` findings; also mirrored on `agent-bridge` board key `v0.6.0-review-audit`).
+- **Status (`WP-H1`–`WP-H3`):** Implemented in the working tree (uncommitted, awaiting user commit and push to `dev`).
+  - **WebHID (`WP-H3`):** `22/22` Vitest tests passed (`tests/webhidTuner.test.js`), `npm run build` (`esbuild` single-file `dist/index.html`, `255.6 KB`) and inline `<script>` JS syntax check passed.
+  - **Android (`WP-H3`):** `25/25` JUnit unit tests (`testDebugUnitTest`) and `lintDebug` passed locally.
+  - **Firmware (`WP-H1`, `WP-H2`):** Verified via `clang -Wall -Wextra -Werror` syntax/warning compilation, C host differential/boundary probes, and cold-start static audit (`idf.py` is unavailable locally).
+  - **CI Delegation:** ESP-IDF firmware and full CI builds (`.github/workflows/debug-suite.yml` and workflow builds) are delegated to GitHub Actions CI on push to `dev`.

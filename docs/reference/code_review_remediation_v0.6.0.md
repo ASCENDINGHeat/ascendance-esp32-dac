@@ -1,0 +1,117 @@
+# Engineering Task Specification — `v0.6.0` Code Review Remediation & Hardening
+
+> **Baseline:** `dev` @ `c1ad771` (`v0.6.0` `WP-0`..`WP-4c`, CI `5097937` green)  
+> **Handover Companion:** [`../../HANDOVER.md`](../../HANDOVER.md)  
+> **Governing Contracts:** [`../../AGENTS.md`](../../AGENTS.md), [`agentic_ai_reference.md`](agentic_ai_reference.md), [`../protocol/hid_vectors.json`](../protocol/hid_vectors.json), [`../protocol/backup_v1_sample.json`](../protocol/backup_v1_sample.json)  
+> **Audit Source:** Multi-agent static audit (`codex` + `agy`, board key `v0.6.0-review-audit`; zero `P0` defects found)
+
+This specification tracks all 10 verified findings (`4 P1`, `5 P2`, `1 P3`) from the `v0.6.0` cross-layer static code review, organized into three single-subsystem hardening work packages (`WP-H1`..`WP-H3`) with exact file/line references, root causes, minimal fixes, and acceptance criteria.
+
+---
+
+## Work Package Overview
+
+| ID | Scope | Priority | Findings Covered | Status |
+| :--- | :--- | :--- | :--- | :--- |
+| **`WP-H1`** | Firmware DSP, Concurrency & Debug Suite | **P1 (High)** | #1 (`debug_suite_log.c` race), #4 (`dsp_rt_pipeline.c` spinlock), #5 (`DSP Modules:` truncation), #8 (`dsp_curve_preamp.c` narrow peaks) | `[x] Implemented (Static Audit + Host C Verified; CI Pending)` |
+| **`WP-H2`** | Firmware OLED ↔ HID State & Menu Sync | **P1 (High)** | #2 (`usb_hid.c` unsaved `*` badge sync), #7 (`ui_menu_ctrl.c` HID notify), #10 (`step_tone_db_x10` rounding) | `[x] Implemented (Static Audit + Host C Verified; CI Pending)` |
+| **`WP-H3`** | WebHID & Android Backup/Restore & Races | **P1 (High)** | #3 (8-slot restore `activeSlotIdx` + `0x0C` Power Config), #6 (`pushLocalPresetToSlot` race), #9 (`encodeSetDspPro` partial tone) | `[x] Done (WebHID 22/22 & Android 25/25 + lintDebug Verified; CI Pending)` |
+
+---
+
+## WP-H1: Firmware DSP, Concurrency & Debug Suite
+
+### Task 1.1 (`P1` + `P2`) — Fix Concurrent Log Formatting Race & `DSP Modules:` Truncation
+- **Location:** [`main/hal/debug_suite_log.c:32, 53-73, 201-210`](../../main/hal/debug_suite_log.c#L32-L76)
+- **Root Cause:**
+  1. `static char s_log_fmt_buf[192]` is shared across all Core 0 tasks and written by `vsnprintf()` (L53) *outside* `s_log_lock` (L61). Task preemption between L53 and L61 lets another Core 0 task (`tusb_task`, `ctrl_disp`, `oled_ui_task`, `debug_hid_task`) overwrite the buffer mid-push, garbling streamed HID logs.
+  2. `ESP_LOGI(TAG, "DSP Modules: ...")` (L201–210) plus ESP-IDF's timestamp/tag prefix exceeds `192` bytes, silently truncating `tone=` and `mix(...)`.
+- **Implementation:**
+  1. Remove `static char s_log_fmt_buf[192]` and allocate a stack-local `char fmt_buf[256]` (or `320`) inside `debug_log_vprintf_hook()`.
+  2. Verify `DSP Modules:` fits within `fmt_buf` (or split into two concise `ESP_LOGI` lines).
+
+### Task 1.2 (`P1`) — Minimize Core 1 `s_peq_lock` Spinlock Scope
+- **Location:** [`main/dsp/dsp_rt_pipeline.c:29-155`](../../main/dsp/dsp_rt_pipeline.c#L29-L155)
+- **Root Cause:** `consume_pending_updates_core1()` holds `taskENTER_CRITICAL(&s_peq_lock)` (masking Core 1 interrupts and spinning Core 0 callers) while running 28 biquad/harmonics staging helpers and copying up to `2,048` B of FIR taps (`s_fir_upload_l/r`).
+- **Implementation:**
+  1. Inside `taskENTER_CRITICAL(&s_peq_lock)`, copy pending parameters/flags into Core 1-private local/static snapshot structs and clear the pending flags.
+  2. Release `s_peq_lock`, then run `biquad_stage_target_ch()`, `stage_harm_biquad_target()`, and state transfers outside the critical section.
+
+### Task 1.3 (`P2`) — Capture Narrow High-Q Peaks in Auto-Preamp Sweep
+- **Location:** [`main/dsp/dsp_curve_preamp.c:41-80`](../../main/dsp/dsp_curve_preamp.c#L41-L80)
+- **Root Cause:** `compute_auto_preamp_db()` evaluates only 48 fixed log-spaced frequencies (`~15%` spacing). A narrow high-Q (`Q = 5–10`) peaking boost sitting between grid points can be under-measured, leaving insufficient headroom.
+- **Implementation:**
+  1. In addition to the 48 log-spaced points, evaluate the exact center frequency `freq_hz` of each active band (or increase sweep density while retaining the `-18.0 dB` floor).
+
+### WP-H1 Acceptance Criteria
+- [x] `debug_log_vprintf_hook()` uses no shared unlocked static buffer and streams full `DSP Modules:` lines without truncating `tone=` or `mix(...)`.
+- [x] `consume_pending_updates_core1()` executes biquad/harmonics staging outside `s_peq_lock`.
+- [x] `compute_auto_preamp_db()` accurately captures narrow high-Q peaking boosts while preserving the `-18.0 dB` cap.
+- [ ] ESP-IDF v6.1 Debug Suite CI (`debug-suite.yml`) builds cleanly *(local `idf.py` is unavailable; ESP-IDF CI build delegated to GitHub Actions CI on push to `dev` — verified locally via `clang -Wall -Wextra -Werror`, Gate 2 static audit, and C host differential probes)*.
+
+---
+
+## WP-H2: Firmware OLED ↔ HID State & Menu Sync
+
+### Task 2.1 (`P1`) — Synchronize OLED Unsaved `*` Dirty Badge with WebHID / Android
+- **Location:** [`main/usb/usb_hid.c:53-297`](../../main/usb/usb_hid.c#L53-L297)
+- **Root Cause:** Live HID tuning commands (`0x02`, `0x03`, `0x04`, `0x07`, `0x08`, `0x0B`, `0x0C`, `0x0E`, `0x0F`, `0x13`) never call `oled_display_set_unsaved_dirty(true)`, and explicit `0x05 WEBHID_CMD_SAVE_TO_PRESET` (L105–110) never calls `oled_display_set_unsaved_dirty(false)`.
+- **Implementation:**
+  1. Call `oled_display_set_unsaved_dirty(true)` on all live RAM-only HID tuning commands.
+  2. Call `oled_display_set_unsaved_dirty(false)` on `WEBHID_CMD_SAVE_TO_PRESET` (`0x05`), `WEBHID_CMD_RESET_TO_PRESET` (`0x06`), and `WEBHID_CMD_FACTORY_RESET_SLOT` (`0x0D`, when targeting the active slot), plus Schema B `cmd == 0x02` save.
+
+### Task 2.2 (`P2`) — Emit Consistent HID Notifications on OLED Menu Edits
+- **Location:** [`main/ui/ui_menu_ctrl.c:263-395`](../../main/ui/ui_menu_ctrl.c#L263-L395)
+- **Root Cause:** OLED menu actions for `MENU_EQ_PRESET`, `MENU_EQ_AB_BYPASS`, `MENU_EQ_PREAMP`, `MENU_TONE_LOUDNESS`, `MENU_TONE_CROSSFEED`, `MENU_TONE_LIMITER`, and `MENU_SYS_OLED_VIEW` pass `notify_hid = false` to `menu_commit_change()`, leaving connected WebHID/Android clients stale when toggled on the DAC.
+- **Implementation:**
+  1. Pass `notify_hid = true` in `menu_commit_change()` for all DSP, slot, and OLED view mutations.
+  2. Also call `webhid_peq_notify_state_changed()` on playback-mode `BTN2_CLICK` (preset cycle) and `BTN2_DOUBLE_CLICK` (OLED view cycle).
+
+### Task 2.3 (`P3`) — Fix Negative Half-dB Truncation in `step_tone_db_x10()`
+- **Location:** [`main/ui/ui_menu_ctrl.c:36-41`](../../main/ui/ui_menu_ctrl.c#L36-L41)
+- **Root Cause:** `((cur / 10) * 10) + 10` truncates `-5 / 10` to `0` in C, jumping `-0.5 dB` directly to `+1.0 dB` and skipping `0.0 dB`.
+- **Implementation:**
+  1. Floor negative values to the lower `1.0 dB` grid before adding `+10` (e.g., `int floored = (cur >= 0) ? ((cur / 10) * 10) : (((cur - 9) / 10) * 10); int next = floored + 10;`).
+
+### WP-H2 Acceptance Criteria
+- [x] Editing via WebHID/Android sets OLED `Save to DAC *`; saving via `0x05` (and `0x06`, active-slot `0x0D`, Schema B `0x02` save) clears `*` in `usb_hid.c`.
+- [x] Toggling any OLED menu DSP/view/slot item (and playback `BTN2_CLICK` / `BTN2_DOUBLE_CLICK` / `BTN1_LONG_PRESS` in `ui_menu_ctrl.c`) emits `0xFD` to connected HID clients.
+- [x] `step_tone_db_x10(-5)` steps to `0` (`0.0 dB`), and `step_tone_db_x10(60)` wraps to `-60` (`-6.0 dB`).
+- [ ] ESP-IDF v6.1 Debug Suite CI (`debug-suite.yml`) builds cleanly *(local `idf.py` is unavailable; ESP-IDF CI build delegated to GitHub Actions CI on push to `dev` — verified locally via `clang -Wall -Wextra -Werror`, Gate 2 static audit, and C host boundary test)*.
+
+---
+
+## WP-H3: WebHID & Android Backup/Restore & Race Hardening
+
+### Task 3.1 (`P1`) — Fix 8-Slot Backup Restore `activeSlotIdx` Order & Power Config (`0x0C`)
+- **Locations:**
+  - [`tools/android_companion/app/src/main/java/com/ascendance/dac/ui/PresetLibraryController.kt:360-394`](../../tools/android_companion/app/src/main/java/com/ascendance/dac/ui/PresetLibraryController.kt#L360-L394)
+  - [`tools/webhid_tuner/src/hooks/usePresetTransfer.js:184-212`](../../tools/webhid_tuner/src/hooks/usePresetTransfer.js#L184-L212)
+- **Root Cause:**
+  1. Both clients send `SaveToPreset (0x05)` *before* `SelectProfile(parsed.activeSlotIdx)`, so `nvs_meta_v3.active_slot` in flash persists the last restored slot instead of `parsed.activeSlotIdx`.
+  2. Offline restore loads `parsed.slots[0]` instead of matching `parsed.activeSlotIdx`.
+  3. Neither client sends `0x0C SET_POWER_CFG` (`autoMuteSec`, `oledDimSec`) from `parsed.global.dynamics` during restore.
+- **Implementation:**
+  1. When `parsed.global.dynamics` is present and connected, send `buildSetPowerConfig` / `encodePowerConfig` (`autoMuteSec`, `oledDimSec`).
+  2. Switch to `parsed.activeSlotIdx` (with short settle delay) *before* sending the final `SaveToPreset (0x05)`, then sync state.
+  3. On offline restore, select the slot matching `parsed.activeSlotIdx` (fallback to `parsed.slots[0]`).
+
+### Task 3.2 (`P2`) — Fix Android `pushLocalPresetToSlot()` Un-awaited Coroutine Race
+- **Locations:**
+  - [`tools/android_companion/app/src/main/java/com/ascendance/dac/ui/PresetLibraryController.kt:241-256`](../../tools/android_companion/app/src/main/java/com/ascendance/dac/ui/PresetLibraryController.kt#L241-L256)
+  - [`tools/android_companion/app/src/main/java/com/ascendance/dac/ui/HidSyncController.kt:114-144`](../../tools/android_companion/app/src/main/java/com/ascendance/dac/ui/HidSyncController.kt#L114-L144)
+- **Root Cause:** `pushLocalPresetToSlot()` calls `applyLocalPreset(preset, alsoSaveToNvs = false)` → `pushCurrentStateToHardware(false)`, which spawns a detached `scope.launch { sendStatePackets(state) }`. Waiting a fixed `delay(60)` can race `renameActiveSlot()` and `buildSaveToPreset()` ahead of the band/DSP packets.
+- **Implementation:**
+  1. Execute `sendStatePackets()` directly within the `pushLocalPresetToSlot()` coroutine before `renameActiveSlot()` and `buildSaveToPreset()`.
+
+### Task 3.3 (`P2`) — Guard Partial Tone Payload in WebHID `encodeSetDspPro()`
+- **Location:** [`tools/webhid_tuner/src/hid/encoders.js:188-213`](../../tools/webhid_tuner/src/hid/encoders.js#L188-L213)
+- **Root Cause:** `hasTone` is set when *either* `toneBassDb` or `toneTrebleDb` is defined, causing firmware (`usb_hid.c:278-287`) to overwrite *both* axes (the omitted axis defaults to `0.0 dB`).
+- **Implementation:**
+  1. Require `cfg.toneBassDb !== undefined && cfg.toneTrebleDb !== undefined` to set flag bit `0x80` (matching the paired wire payload).
+
+### WP-H3 Acceptance Criteria
+- [x] Restoring `docs/protocol/backup_v1_sample.json` selects `activeSlotIdx = 1` before final `0x05` Save and sends `0x0C` (`autoMuteSec = 15`, `oledDimSec = 90`), and offline restore selects the slot matching `parsed.activeSlotIdx`.
+- [x] Android `pushLocalPresetToSlot()` completes all `sendStatePackets()` calls before `renameActiveSlot()` and `buildSaveToPreset()`.
+- [x] `encodeSetDspPro({ toneBassDb: 2.0 })` without `toneTrebleDb` leaves bit `0x80` clear; passing both sets bit `0x80`.
+- [x] WebHID (`22/22` Vitest + `npm run build` + inline `<script>` syntax check) and Android (`25/25` JUnit `testDebugUnitTest` + `lintDebug`) passed locally; full Android/Firmware CI build delegated to GitHub Actions CI on push to `dev`.

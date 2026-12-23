@@ -26,6 +26,43 @@ static inline double biquad_mag_sq(const biquad_state_t *bq, double w,
     return (denom > 1e-18) ? ((nr * nr + ni * ni) / denom) : 1.0;
 }
 
+static double eval_total_mag_sq_at_w(const biquad_state_t *bq_l, int nb_l,
+                                     const biquad_state_t *bq_r, int nb_r,
+                                     const biquad_state_t *tone_bq, bool tone_en,
+                                     const biquad_state_t *loud_bq, bool loud_en,
+                                     double w)
+{
+    double cw = cos(w), sw = sin(w);
+    double c2w = cos(2.0 * w), s2w = sin(2.0 * w);
+
+    double mag_l = 1.0;
+    if (bq_l) {
+        for (int b = 0; b < nb_l; b++) {
+            mag_l *= biquad_mag_sq(&bq_l[b], w, cw, sw, c2w, s2w);
+        }
+    }
+
+    double mag_r = 1.0;
+    if (bq_r) {
+        for (int b = 0; b < nb_r; b++) {
+            mag_r *= biquad_mag_sq(&bq_r[b], w, cw, sw, c2w, s2w);
+        }
+    }
+
+    double mag_extra = 1.0;
+    if (tone_en && tone_bq) {
+        mag_extra *= biquad_mag_sq(&tone_bq[0], w, cw, sw, c2w, s2w);
+        mag_extra *= biquad_mag_sq(&tone_bq[1], w, cw, sw, c2w, s2w);
+    }
+    if (loud_en && loud_bq) {
+        mag_extra *= biquad_mag_sq(&loud_bq[0], w, cw, sw, c2w, s2w);
+        mag_extra *= biquad_mag_sq(&loud_bq[1], w, cw, sw, c2w, s2w);
+    }
+
+    double peak_lr = (mag_l > mag_r) ? mag_l : mag_r;
+    return peak_lr * mag_extra;
+}
+
 float compute_auto_preamp_db(const biquad_state_t *bq_l, int nb_l,
                              const biquad_state_t *bq_r, int nb_r,
                              const biquad_state_t *tone_bq, bool tone_en,
@@ -38,7 +75,7 @@ float compute_auto_preamp_db(const biquad_state_t *bq_l, int nb_l,
         return 0.0f;
     }
 
-    const int num_pts = 48;
+    const int num_pts = 96;
     float log_min = logf(20.0f);
     float max_f = sample_rate * 0.48f;
     if (max_f > 20000.0f) max_f = 20000.0f;
@@ -49,33 +86,62 @@ float compute_auto_preamp_db(const biquad_state_t *bq_l, int nb_l,
         float t = (float)i / (float)(num_pts - 1);
         float f = expf(log_min + t * (log_max - log_min));
         double w = 2.0 * M_PI * (double)f / (double)sample_rate;
-        double cw = cos(w), sw = sin(w);
-        double c2w = cos(2.0 * w), s2w = sin(2.0 * w);
-
-        double mag_l = 1.0;
-        for (int b = 0; b < nb_l; b++) {
-            mag_l *= biquad_mag_sq(&bq_l[b], w, cw, sw, c2w, s2w);
-        }
-
-        double mag_r = 1.0;
-        for (int b = 0; b < nb_r; b++) {
-            mag_r *= biquad_mag_sq(&bq_r[b], w, cw, sw, c2w, s2w);
-        }
-
-        double mag_extra = 1.0;
-        if (tone_en && tone_bq) {
-            mag_extra *= biquad_mag_sq(&tone_bq[0], w, cw, sw, c2w, s2w);
-            mag_extra *= biquad_mag_sq(&tone_bq[1], w, cw, sw, c2w, s2w);
-        }
-        if (loud_en && loud_bq) {
-            mag_extra *= biquad_mag_sq(&loud_bq[0], w, cw, sw, c2w, s2w);
-            mag_extra *= biquad_mag_sq(&loud_bq[1], w, cw, sw, c2w, s2w);
-        }
-
-        double peak_lr = (mag_l > mag_r) ? mag_l : mag_r;
-        double total = peak_lr * mag_extra;
+        double total = eval_total_mag_sq_at_w(bq_l, nb_l, bq_r, nb_r,
+                                              tone_bq, tone_en, loud_bq, loud_en, w);
         if (total > max_mag_sq) {
             max_mag_sq = total;
+        }
+    }
+
+    /* Evaluate exact center frequency (and resonant shelf pole angle) of each active band */
+    const biquad_state_t *ch_bqs[2] = { bq_l, bq_r };
+    const int ch_nbs[2] = { nb_l, nb_r };
+    for (int ch = 0; ch < 2; ch++) {
+        const biquad_state_t *bq = ch_bqs[ch];
+        int nb = ch_nbs[ch];
+        if (!bq) continue;
+        for (int b = 0; b < nb; b++) {
+            if (biquad_is_passthrough(&bq[b])) continue;
+            if (bq[b].use_svf) {
+                if (bq[b].svf_a1 > 1e-12f && bq[b].svf_a2 > 1e-12f) {
+                    double w0 = 2.0 * atan((double)bq[b].svf_a2 / (double)bq[b].svf_a1);
+                    if (w0 > 0.0 && w0 < M_PI) {
+                        double total = eval_total_mag_sq_at_w(bq_l, nb_l, bq_r, nb_r,
+                                                              tone_bq, tone_en, loud_bq, loud_en, w0);
+                        if (total > max_mag_sq) {
+                            max_mag_sq = total;
+                        }
+                    }
+                }
+            } else {
+                double one_plus_a2 = 1.0 + (double)bq[b].a2;
+                if (fabs(one_plus_a2) > 1e-12) {
+                    double cw0 = -(double)bq[b].a1 / one_plus_a2;
+                    if (cw0 > 1.0) cw0 = 1.0;
+                    else if (cw0 < -1.0) cw0 = -1.0;
+                    double w0 = acos(cw0);
+                    if (w0 > 0.0 && w0 < M_PI) {
+                        double total = eval_total_mag_sq_at_w(bq_l, nb_l, bq_r, nb_r,
+                                                              tone_bq, tone_en, loud_bq, loud_en, w0);
+                        if (total > max_mag_sq) {
+                            max_mag_sq = total;
+                        }
+                    }
+                }
+                if (bq[b].a2 > 1e-6f) {
+                    double c_pole = -(double)bq[b].a1 / (2.0 * sqrt((double)bq[b].a2));
+                    if (c_pole > 1.0) c_pole = 1.0;
+                    else if (c_pole < -1.0) c_pole = -1.0;
+                    double w_pole = acos(c_pole);
+                    if (w_pole > 0.0 && w_pole < M_PI) {
+                        double total = eval_total_mag_sq_at_w(bq_l, nb_l, bq_r, nb_r,
+                                                              tone_bq, tone_en, loud_bq, loud_en, w_pole);
+                        if (total > max_mag_sq) {
+                            max_mag_sq = total;
+                        }
+                    }
+                }
+            }
         }
     }
 

@@ -18,22 +18,34 @@ import java.util.Locale
 
 internal class HidSyncController(
     private val scope: CoroutineScope,
-    private val transport: AscendanceUsbTransport,
+    private val transport: AscendanceUsbTransport?,
     private val uiState: MutableStateFlow<DacUiState>,
     private val debugState: MutableStateFlow<DebugSuiteState>,
     private val appendLog: (String) -> Unit,
     private val cancelAllThrottles: () -> Unit,
     private val onMarkClean: (Boolean) -> Unit,
     private val onConnectedDebugProbe: () -> Unit,
-    private val cancelDebugProbeTimeout: () -> Unit
+    private val cancelDebugProbeTimeout: () -> Unit,
+    private val sendPacketOverride: ((ByteArray) -> Unit)? = null
 ) {
     private val timeFmt = SimpleDateFormat("HH:mm:ss", Locale.US)
     var suppressOfflineDraftTracking: Boolean = false
         private set
 
+    private fun sendPacket(packet: ByteArray) {
+        val override = sendPacketOverride
+        if (override != null) {
+            override(packet)
+        } else {
+            requireNotNull(transport) { "AscendanceUsbTransport is required when sendPacketOverride is null." }
+                .sendPacket(packet)
+        }
+    }
+
     fun startCollectors() {
+        val t = transport ?: return
         scope.launch {
-            transport.connectionInfo.collect { info ->
+            t.connectionInfo.collect { info ->
                 val wasConnected = uiState.value.usbInfo.connected
                 uiState.update { state ->
                     state.copy(
@@ -54,14 +66,14 @@ internal class HidSyncController(
         }
 
         scope.launch {
-            transport.incomingMessages.collect { msg ->
+            t.incomingMessages.collect { msg ->
                 handleIncomingMessage(msg)
             }
         }
 
         if (BuildConfig.DEBUG_SUITE) {
             scope.launch {
-                transport.rawPacketTrace.collect { (dir, bytes) ->
+                t.rawPacketTrace.collect { (dir, bytes) ->
                     if (bytes.size >= 3) {
                         val entry = DebugHidTraceEntry(
                             time = timeFmt.format(Date()),
@@ -78,7 +90,7 @@ internal class HidSyncController(
         }
 
         scope.launch {
-            transport.logs.collect { line -> appendLog(line) }
+            t.logs.collect { line -> appendLog(line) }
         }
     }
 
@@ -98,15 +110,15 @@ internal class HidSyncController(
 
     fun sendFullSyncPackets() {
         for (b in 0 until DspDefaults.MAX_BANDS) {
-            transport.sendPacket(PeqPacketCodec.buildGetBand(b, PeqChannel.LEFT))
+            sendPacket(PeqPacketCodec.buildGetBand(b, PeqChannel.LEFT))
         }
         for (b in 0 until DspDefaults.MAX_BANDS) {
-            transport.sendPacket(PeqPacketCodec.buildGetBand(b, PeqChannel.RIGHT))
+            sendPacket(PeqPacketCodec.buildGetBand(b, PeqChannel.RIGHT))
         }
-        transport.sendPacket(
+        sendPacket(
             PeqPacketCodec.buildGetBand(PeqPacketCodec.BAND_IDX_CUSTOM_MATRIX_QUERY, PeqChannel.LINKED)
         )
-        transport.sendPacket(
+        sendPacket(
             PeqPacketCodec.buildGetBand(PeqPacketCodec.BAND_IDX_EXT_STATE_QUERY, PeqChannel.LINKED)
         )
     }
@@ -118,59 +130,63 @@ internal class HidSyncController(
             return
         }
         cancelAllThrottles()
-        scope.launch {
-            sendStatePackets(state)
-            if (commitToNvs) {
-                transport.sendPacket(PeqPacketCodec.buildSaveToPreset())
-                onMarkClean(false)
-                uiState.update {
-                    it.copy(
-                        pendingOfflineDraft = false,
-                        hasUnsavedChanges = false,
-                        statusBanner = "Applied profile & saved to DAC."
-                    )
-                }
-                appendLog("Applied active settings & saved to DAC.")
-            } else {
-                uiState.update {
-                    it.copy(
-                        pendingOfflineDraft = false,
-                        statusBanner = "Previewing draft curve live on DAC."
-                    )
-                }
-                appendLog("Previewing active settings live on DAC.")
+        sendStatePackets(state)
+        if (commitToNvs) {
+            sendPacket(PeqPacketCodec.buildSaveToPreset())
+            onMarkClean(false)
+            uiState.update {
+                it.copy(
+                    pendingOfflineDraft = false,
+                    hasUnsavedChanges = false,
+                    statusBanner = "Applied profile & saved to DAC."
+                )
             }
+            appendLog("Applied active settings & saved to DAC.")
+        } else {
+            uiState.update {
+                it.copy(
+                    pendingOfflineDraft = false,
+                    statusBanner = "Previewing draft curve live on DAC."
+                )
+            }
+            appendLog("Previewing active settings live on DAC.")
         }
     }
 
     fun sendStatePackets(state: DacUiState) {
-        transport.sendPacket(PeqPacketCodec.buildSetDualMono(state.linkedStereo))
-        transport.sendPacket(PeqPacketCodec.buildSetPreampLive(state.preampDb))
-        if (state.linkedStereo) {
-            transport.sendPacket(PeqPacketCodec.buildSetBandCount(state.leftBands.size, PeqChannel.LINKED))
-            state.leftBands.forEachIndexed { idx, band ->
-                transport.sendPacket(PeqPacketCodec.buildSetBandLive(idx, PeqChannel.LINKED, band))
+        sendStatePacketsTo(::sendPacket, state)
+    }
+
+    companion object {
+        internal fun sendStatePacketsTo(sendPacket: (ByteArray) -> Unit, state: DacUiState) {
+            sendPacket(PeqPacketCodec.buildSetDualMono(state.linkedStereo))
+            sendPacket(PeqPacketCodec.buildSetPreampLive(state.preampDb))
+            if (state.linkedStereo) {
+                sendPacket(PeqPacketCodec.buildSetBandCount(state.leftBands.size, PeqChannel.LINKED))
+                state.leftBands.forEachIndexed { idx, band ->
+                    sendPacket(PeqPacketCodec.buildSetBandLive(idx, PeqChannel.LINKED, band))
+                }
+            } else {
+                sendPacket(PeqPacketCodec.buildSetBandCount(state.leftBands.size, PeqChannel.LEFT))
+                state.leftBands.forEachIndexed { idx, band ->
+                    sendPacket(PeqPacketCodec.buildSetBandLive(idx, PeqChannel.LEFT, band))
+                }
+                sendPacket(PeqPacketCodec.buildSetBandCount(state.rightBands.size, PeqChannel.RIGHT))
+                state.rightBands.forEachIndexed { idx, band ->
+                    sendPacket(PeqPacketCodec.buildSetBandLive(idx, PeqChannel.RIGHT, band))
+                }
             }
-        } else {
-            transport.sendPacket(PeqPacketCodec.buildSetBandCount(state.leftBands.size, PeqChannel.LEFT))
-            state.leftBands.forEachIndexed { idx, band ->
-                transport.sendPacket(PeqPacketCodec.buildSetBandLive(idx, PeqChannel.LEFT, band))
-            }
-            transport.sendPacket(PeqPacketCodec.buildSetBandCount(state.rightBands.size, PeqChannel.RIGHT))
-            state.rightBands.forEachIndexed { idx, band ->
-                transport.sendPacket(PeqPacketCodec.buildSetBandLive(idx, PeqChannel.RIGHT, band))
-            }
+            sendPacket(PeqPacketCodec.buildSetMixer(state.mixer))
+            sendPacket(PeqPacketCodec.buildSetDynamics(state.dynamics))
+            sendPacket(PeqPacketCodec.buildSetHarmonics(state.harmonics))
+            sendPacket(
+                PeqPacketCodec.buildSetDspPro(state.dspPro, state.dynamics.oledView, includeTone = true)
+            )
+            sendPacket(
+                PeqPacketCodec.buildSetPowerConfig(state.dynamics.autoMuteSec, state.dynamics.oledDimSec)
+            )
+            sendPacket(PeqPacketCodec.buildSetAbBypass(state.abBypass))
         }
-        transport.sendPacket(PeqPacketCodec.buildSetMixer(state.mixer))
-        transport.sendPacket(PeqPacketCodec.buildSetDynamics(state.dynamics))
-        transport.sendPacket(PeqPacketCodec.buildSetHarmonics(state.harmonics))
-        transport.sendPacket(
-            PeqPacketCodec.buildSetDspPro(state.dspPro, state.dynamics.oledView, includeTone = true)
-        )
-        transport.sendPacket(
-            PeqPacketCodec.buildSetPowerConfig(state.dynamics.autoMuteSec, state.dynamics.oledDimSec)
-        )
-        transport.sendPacket(PeqPacketCodec.buildSetAbBypass(state.abBypass))
     }
 
     private fun handleIncomingMessage(msg: HidIncomingMessage) {

@@ -20,8 +20,8 @@ import java.util.UUID
 
 internal class PresetLibraryController(
     private val scope: CoroutineScope,
-    private val transport: AscendanceUsbTransport,
-    private val presetRepo: LocalPresetRepository,
+    private val transport: AscendanceUsbTransport?,
+    private val presetRepo: LocalPresetRepository?,
     private val uiState: MutableStateFlow<DacUiState>,
     private val appendLog: (String) -> Unit,
     private val cancelAllThrottles: () -> Unit,
@@ -30,12 +30,23 @@ internal class PresetLibraryController(
     private val onMarkClean: (Boolean) -> Unit,
     private val syncFromHardware: () -> Unit,
     private val sendFullSyncPackets: () -> Unit,
-    private val pushCurrentStateToHardware: (Boolean) -> Unit
+    private val pushCurrentStateToHardware: (Boolean) -> Unit,
+    private val sendPacketOverride: ((ByteArray) -> Unit)? = null
 ) {
+
+    private fun sendPacket(packet: ByteArray) {
+        val override = sendPacketOverride
+        if (override != null) {
+            override(packet)
+        } else {
+            requireNotNull(transport) { "AscendanceUsbTransport is required when sendPacketOverride is null." }
+                .sendPacket(packet)
+        }
+    }
 
     fun loadSavedPresets() {
         scope.launch {
-            val saved = presetRepo.loadAll()
+            val saved = presetRepo?.loadAll() ?: emptyList()
             uiState.update { it.copy(localPresets = saved) }
         }
     }
@@ -45,7 +56,7 @@ internal class PresetLibraryController(
         val safeSlot = slot.coerceIn(0, DspDefaults.USER_SLOT_COUNT - 1)
         uiState.update { it.copy(activePresetSlot = safeSlot, hasUnsavedChanges = false) }
         if (uiState.value.usbInfo.connected) {
-            transport.sendPacket(PeqPacketCodec.buildSelectProfile(safeSlot))
+            sendPacket(PeqPacketCodec.buildSelectProfile(safeSlot))
             scope.launch {
                 delay(80)
                 syncFromHardware()
@@ -91,11 +102,11 @@ internal class PresetLibraryController(
             )
         }
         if (uiState.value.usbInfo.connected) {
-            transport.sendPacket(PeqPacketCodec.buildSetDualMono(true))
-            transport.sendPacket(PeqPacketCodec.buildSetBandCount(bands.size, PeqChannel.LINKED))
-            transport.sendPacket(PeqPacketCodec.buildSetPreampLive(preamp))
+            sendPacket(PeqPacketCodec.buildSetDualMono(true))
+            sendPacket(PeqPacketCodec.buildSetBandCount(bands.size, PeqChannel.LINKED))
+            sendPacket(PeqPacketCodec.buildSetPreampLive(preamp))
             bands.forEachIndexed { idx, b ->
-                transport.sendPacket(PeqPacketCodec.buildSetBandLive(idx, PeqChannel.LINKED, b))
+                sendPacket(PeqPacketCodec.buildSetBandLive(idx, PeqChannel.LINKED, b))
             }
         }
         appendLog("Applied '$curveKey' template to Slot ${uiState.value.activePresetSlot + 1}.")
@@ -111,7 +122,7 @@ internal class PresetLibraryController(
             cur.copy(slotNames = updated, statusBanner = "Renamed Slot ${slot + 1} to '$trimmed'.")
         }
         if (state.usbInfo.connected) {
-            transport.sendPacket(PeqPacketCodec.buildRenameSlot(slot, trimmed))
+            sendPacket(PeqPacketCodec.buildRenameSlot(slot, trimmed))
         }
         appendLog("Renamed Slot ${slot + 1} to '$trimmed'.")
     }
@@ -138,7 +149,7 @@ internal class PresetLibraryController(
             )
         }
         if (state.usbInfo.connected) {
-            transport.sendPacket(PeqPacketCodec.buildFactoryResetSlot(slot))
+            sendPacket(PeqPacketCodec.buildFactoryResetSlot(slot))
         }
         onMarkClean(true)
         appendLog("Factory reset Slot ${slot + 1} to Reference Flat.")
@@ -149,7 +160,7 @@ internal class PresetLibraryController(
             uiState.update { it.copy(statusBanner = "Connect USB DAC first to save settings.") }
             return
         }
-        transport.sendPacket(PeqPacketCodec.buildSaveToPreset())
+        sendPacket(PeqPacketCodec.buildSaveToPreset())
         onMarkClean(false)
         uiState.update {
             it.copy(
@@ -177,7 +188,7 @@ internal class PresetLibraryController(
         )
         val updated = listOf(newPreset) + state.localPresets
         uiState.update { it.copy(localPresets = updated, statusBanner = "Saved '${newPreset.name}' to phone library.") }
-        scope.launch { presetRepo.saveAll(updated) }
+        scope.launch { presetRepo?.saveAll(updated) }
         appendLog("Saved local preset '${newPreset.name}'.")
     }
 
@@ -199,11 +210,11 @@ internal class PresetLibraryController(
             } else p
         }
         uiState.update { it.copy(localPresets = updated, statusBanner = "Overwrote '${target.name}' with current tuning.") }
-        scope.launch { presetRepo.saveAll(updated) }
+        scope.launch { presetRepo?.saveAll(updated) }
         appendLog("Overwrote local preset '${target.name}'.")
     }
 
-    fun applyLocalPreset(preset: LocalPreset, alsoSaveToNvs: Boolean = false) {
+    private fun applyLocalPresetState(preset: LocalPreset, alsoSaveToNvs: Boolean) {
         onRecordMutation()
         cancelAllThrottles()
         val safeMixer = preset.mixer.sanitized()
@@ -226,6 +237,10 @@ internal class PresetLibraryController(
                 statusBanner = "Loaded '${preset.name}'."
             )
         }
+    }
+
+    fun applyLocalPreset(preset: LocalPreset, alsoSaveToNvs: Boolean = false) {
+        applyLocalPresetState(preset, alsoSaveToNvs)
         if (uiState.value.usbInfo.connected) {
             pushCurrentStateToHardware(alsoSaveToNvs)
         }
@@ -239,20 +254,36 @@ internal class PresetLibraryController(
             return
         }
         scope.launch {
-            uiState.update { it.copy(backupBusy = true, activePresetSlot = slot) }
-            try {
-                transport.sendPacket(PeqPacketCodec.buildSelectProfile(slot))
-                delay(70)
-                applyLocalPreset(preset, alsoSaveToNvs = false)
-                delay(60)
-                renameActiveSlot(preset.name)
-                delay(40)
-                transport.sendPacket(PeqPacketCodec.buildSaveToPreset())
-                onMarkClean(true)
-                uiState.update { it.copy(statusBanner = "Pushed '${preset.name}' to Slot ${slot + 1} & saved.") }
-            } finally {
-                uiState.update { it.copy(backupBusy = false) }
+            pushLocalPresetToSlotSuspend(preset, slot)
+        }
+    }
+
+    internal suspend fun pushLocalPresetToSlotSuspend(preset: LocalPreset, slot: Int) {
+        val safeSlot = slot.coerceIn(0, DspDefaults.USER_SLOT_COUNT - 1)
+        if (!uiState.value.usbInfo.connected) {
+            uiState.update { it.copy(statusBanner = "Connect USB DAC first to push to Slot ${safeSlot + 1}.") }
+            return
+        }
+        uiState.update { it.copy(backupBusy = true, activePresetSlot = safeSlot) }
+        try {
+            sendPacket(PeqPacketCodec.buildSelectProfile(safeSlot))
+            delay(70)
+            applyLocalPresetState(preset, alsoSaveToNvs = false)
+            HidSyncController.sendStatePacketsTo(::sendPacket, uiState.value)
+            renameActiveSlot(preset.name)
+            delay(40)
+            sendPacket(PeqPacketCodec.buildSaveToPreset())
+            onMarkClean(true)
+            uiState.update {
+                it.copy(
+                    pendingOfflineDraft = false,
+                    hasUnsavedChanges = false,
+                    statusBanner = "Pushed '${preset.name}' to Slot ${safeSlot + 1} & saved."
+                )
             }
+            appendLog("Applied local preset '${preset.name}' and saved to Slot ${safeSlot + 1}.")
+        } finally {
+            uiState.update { it.copy(backupBusy = false) }
         }
     }
 
@@ -263,13 +294,13 @@ internal class PresetLibraryController(
             if (p.id == id) p.copy(name = clean, updatedAtEpochMs = System.currentTimeMillis()) else p
         }
         uiState.update { it.copy(localPresets = updated) }
-        scope.launch { presetRepo.saveAll(updated) }
+        scope.launch { presetRepo?.saveAll(updated) }
     }
 
     fun deleteLocalPreset(id: String) {
         val updated = uiState.value.localPresets.filterNot { it.id == id }
         uiState.update { it.copy(localPresets = updated) }
-        scope.launch { presetRepo.saveAll(updated) }
+        scope.launch { presetRepo?.saveAll(updated) }
     }
 
     suspend fun captureFullBackupJson(): String {
@@ -279,7 +310,7 @@ internal class PresetLibraryController(
             val origSlot = uiState.value.activePresetSlot
             if (uiState.value.usbInfo.connected) {
                 for (s in 0 until DspDefaults.USER_SLOT_COUNT) {
-                    transport.sendPacket(PeqPacketCodec.buildSelectProfile(s))
+                    sendPacket(PeqPacketCodec.buildSelectProfile(s))
                     delay(40)
                     sendFullSyncPackets()
                     delay(160)
@@ -295,7 +326,7 @@ internal class PresetLibraryController(
                         )
                     )
                 }
-                transport.sendPacket(PeqPacketCodec.buildSelectProfile(origSlot))
+                sendPacket(PeqPacketCodec.buildSelectProfile(origSlot))
                 delay(40)
                 sendFullSyncPackets()
             } else {
@@ -328,77 +359,86 @@ internal class PresetLibraryController(
 
     fun restoreFullBackupJson(rawText: String, fileName: String = "backup.json") {
         scope.launch {
-            uiState.update { it.copy(backupBusy = true) }
-            try {
-                val parsed = BackupCodec.decodeFullBackup(rawText)
-                val connected = uiState.value.usbInfo.connected
-                for (slot in parsed.slots) {
-                    if (connected) {
-                        transport.sendPacket(PeqPacketCodec.buildSelectProfile(slot.slotIdx))
-                        delay(50)
-                        transport.sendPacket(PeqPacketCodec.buildSetDualMono(slot.linkedStereo))
-                        transport.sendPacket(PeqPacketCodec.buildSetPreampLive(slot.preampDb))
-                        if (slot.linkedStereo) {
-                            transport.sendPacket(PeqPacketCodec.buildSetBandCount(slot.leftBands.size, PeqChannel.LINKED))
-                            slot.leftBands.forEachIndexed { i, b -> transport.sendPacket(PeqPacketCodec.buildSetBandLive(i, PeqChannel.LINKED, b)) }
-                        } else {
-                            transport.sendPacket(PeqPacketCodec.buildSetBandCount(slot.leftBands.size, PeqChannel.LEFT))
-                            slot.leftBands.forEachIndexed { i, b -> transport.sendPacket(PeqPacketCodec.buildSetBandLive(i, PeqChannel.LEFT, b)) }
-                            transport.sendPacket(PeqPacketCodec.buildSetBandCount(slot.rightBands.size, PeqChannel.RIGHT))
-                            slot.rightBands.forEachIndexed { i, b -> transport.sendPacket(PeqPacketCodec.buildSetBandLive(i, PeqChannel.RIGHT, b)) }
-                        }
-                        transport.sendPacket(PeqPacketCodec.buildRenameSlot(slot.slotIdx, slot.name))
-                        transport.sendPacket(PeqPacketCodec.buildSaveToPreset())
-                        delay(40)
-                    }
-                    uiState.update { cur ->
-                        val nextNames = cur.slotNames.toMutableList()
-                        if (slot.slotIdx in nextNames.indices) nextNames[slot.slotIdx] = slot.name
-                        cur.copy(slotNames = nextNames)
-                    }
-                }
-                parsed.global.mixer?.let { m ->
-                    uiState.update { it.copy(mixer = m) }
-                    if (connected) transport.sendPacket(PeqPacketCodec.buildSetMixer(m))
-                }
-                parsed.global.dynamics?.let { d ->
-                    uiState.update { it.copy(dynamics = d) }
-                    if (connected) transport.sendPacket(PeqPacketCodec.buildSetDynamics(d))
-                }
-                parsed.global.harmonics?.let { h ->
-                    uiState.update { it.copy(harmonics = h) }
-                    if (connected) transport.sendPacket(PeqPacketCodec.buildSetHarmonics(h))
-                }
-                parsed.global.dspPro?.let { p ->
-                    uiState.update { it.copy(dspPro = p) }
-                    if (connected) transport.sendPacket(PeqPacketCodec.buildSetDspPro(p, includeTone = true))
-                }
+            restoreFullBackupSuspend(rawText, fileName)
+        }
+    }
+
+    internal suspend fun restoreFullBackupSuspend(rawText: String, fileName: String = "backup.json") {
+        uiState.update { it.copy(backupBusy = true) }
+        try {
+            val parsed = BackupCodec.decodeFullBackup(rawText)
+            val connected = uiState.value.usbInfo.connected
+            for (slot in parsed.slots) {
                 if (connected) {
-                    transport.sendPacket(PeqPacketCodec.buildSaveToPreset())
-                    transport.sendPacket(PeqPacketCodec.buildSelectProfile(parsed.activeSlotIdx))
-                    delay(60)
-                    syncFromHardware()
-                } else {
-                    val first = parsed.slots.first()
-                    uiState.update {
-                        it.copy(
-                            activePresetSlot = first.slotIdx,
-                            linkedStereo = first.linkedStereo,
-                            selectedChannel = if (first.linkedStereo) PeqChannel.LINKED else PeqChannel.LEFT,
-                            preampDb = first.preampDb,
-                            leftBands = first.leftBands,
-                            rightBands = first.rightBands
-                        )
+                    sendPacket(PeqPacketCodec.buildSelectProfile(slot.slotIdx))
+                    delay(50)
+                    sendPacket(PeqPacketCodec.buildSetDualMono(slot.linkedStereo))
+                    sendPacket(PeqPacketCodec.buildSetPreampLive(slot.preampDb))
+                    if (slot.linkedStereo) {
+                        sendPacket(PeqPacketCodec.buildSetBandCount(slot.leftBands.size, PeqChannel.LINKED))
+                        slot.leftBands.forEachIndexed { i, b -> sendPacket(PeqPacketCodec.buildSetBandLive(i, PeqChannel.LINKED, b)) }
+                    } else {
+                        sendPacket(PeqPacketCodec.buildSetBandCount(slot.leftBands.size, PeqChannel.LEFT))
+                        slot.leftBands.forEachIndexed { i, b -> sendPacket(PeqPacketCodec.buildSetBandLive(i, PeqChannel.LEFT, b)) }
+                        sendPacket(PeqPacketCodec.buildSetBandCount(slot.rightBands.size, PeqChannel.RIGHT))
+                        slot.rightBands.forEachIndexed { i, b -> sendPacket(PeqPacketCodec.buildSetBandLive(i, PeqChannel.RIGHT, b)) }
                     }
-                    onMarkClean(true)
+                    sendPacket(PeqPacketCodec.buildRenameSlot(slot.slotIdx, slot.name))
+                    sendPacket(PeqPacketCodec.buildSaveToPreset())
+                    delay(40)
                 }
-                uiState.update { it.copy(statusBanner = "Restored ${parsed.slots.size}-slot backup ($fileName).") }
-                appendLog("Restored ${parsed.slots.size}-slot backup from $fileName.")
-            } catch (t: Throwable) {
-                uiState.update { it.copy(statusBanner = "Backup restore error: ${t.message}") }
-            } finally {
-                uiState.update { it.copy(backupBusy = false) }
+                uiState.update { cur ->
+                    val nextNames = cur.slotNames.toMutableList()
+                    if (slot.slotIdx in nextNames.indices) nextNames[slot.slotIdx] = slot.name
+                    cur.copy(slotNames = nextNames)
+                }
             }
+            parsed.global.mixer?.let { m ->
+                uiState.update { it.copy(mixer = m) }
+                if (connected) sendPacket(PeqPacketCodec.buildSetMixer(m))
+            }
+            parsed.global.dynamics?.let { d ->
+                uiState.update { it.copy(dynamics = d) }
+                if (connected) {
+                    sendPacket(PeqPacketCodec.buildSetDynamics(d))
+                    sendPacket(PeqPacketCodec.buildSetPowerConfig(d.autoMuteSec, d.oledDimSec))
+                }
+            }
+            parsed.global.harmonics?.let { h ->
+                uiState.update { it.copy(harmonics = h) }
+                if (connected) sendPacket(PeqPacketCodec.buildSetHarmonics(h))
+            }
+            parsed.global.dspPro?.let { p ->
+                uiState.update { it.copy(dspPro = p) }
+                if (connected) sendPacket(PeqPacketCodec.buildSetDspPro(p, includeTone = true))
+            }
+            if (connected) {
+                sendPacket(PeqPacketCodec.buildSelectProfile(parsed.activeSlotIdx))
+                delay(60)
+                sendPacket(PeqPacketCodec.buildSaveToPreset())
+                delay(40)
+                syncFromHardware()
+            } else {
+                val targetSlot = parsed.slots.firstOrNull { it.slotIdx == parsed.activeSlotIdx } ?: parsed.slots.first()
+                uiState.update {
+                    it.copy(
+                        activePresetSlot = targetSlot.slotIdx,
+                        linkedStereo = targetSlot.linkedStereo,
+                        selectedChannel = if (targetSlot.linkedStereo) PeqChannel.LINKED else PeqChannel.LEFT,
+                        preampDb = targetSlot.preampDb,
+                        leftBands = targetSlot.leftBands,
+                        rightBands = targetSlot.rightBands,
+                        selectedBandIdx = 0
+                    )
+                }
+                onMarkClean(true)
+            }
+            uiState.update { it.copy(statusBanner = "Restored ${parsed.slots.size}-slot backup ($fileName).") }
+            appendLog("Restored ${parsed.slots.size}-slot backup from $fileName.")
+        } catch (t: Throwable) {
+            uiState.update { it.copy(statusBanner = "Backup restore error: ${t.message}") }
+        } finally {
+            uiState.update { it.copy(backupBusy = false) }
         }
     }
 
@@ -474,9 +514,9 @@ internal class PresetLibraryController(
             )
         }
         if (uiState.value.usbInfo.connected) {
-            transport.sendPacket(PeqPacketCodec.buildSetBandCount(bands.size, ch))
-            bands.forEachIndexed { idx, b -> transport.sendPacket(PeqPacketCodec.buildSetBandLive(idx, ch, b)) }
-            transport.sendPacket(PeqPacketCodec.buildSetPreampLive(preampDb))
+            sendPacket(PeqPacketCodec.buildSetBandCount(bands.size, ch))
+            bands.forEachIndexed { idx, b -> sendPacket(PeqPacketCodec.buildSetBandLive(idx, ch, b)) }
+            sendPacket(PeqPacketCodec.buildSetPreampLive(preampDb))
         }
     }
 

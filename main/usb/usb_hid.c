@@ -62,6 +62,7 @@ void webhid_hid_handle_set_report(const uint8_t *buffer, uint16_t bufsize)
                 };
 
                 peq_dsp_update_user_band_ch(ch, pkt->band_idx, &band);
+                oled_display_set_unsaved_dirty(true);
                 oled_display_invalidate_curve();
                 oled_display_notify_activity();
             }
@@ -73,6 +74,7 @@ void webhid_hid_handle_set_report(const uint8_t *buffer, uint16_t bufsize)
             peq_channel_t ch = (pkt->reserved[1] <= PEQ_CH_RIGHT) ? (peq_channel_t)pkt->reserved[1] : PEQ_CH_LINKED;
             if (count >= 1 && count <= PEQ_MAX_BANDS) {
                 peq_dsp_set_band_count_ch(ch, count);
+                oled_display_set_unsaved_dirty(true);
                 oled_display_invalidate_curve();
                 char msg[24];
                 snprintf(msg, sizeof(msg), "%d Bands Active", count);
@@ -84,6 +86,7 @@ void webhid_hid_handle_set_report(const uint8_t *buffer, uint16_t bufsize)
         case WEBHID_CMD_SET_PREAMP_LIVE: {
             float preamp_db = (float)pkt->gain_db_x10 / 10.0f;
             peq_dsp_set_preamp(preamp_db);
+            oled_display_set_unsaved_dirty(true);
             oled_display_invalidate_curve();
             oled_display_notify_activity();
             break;
@@ -93,6 +96,7 @@ void webhid_hid_handle_set_report(const uint8_t *buffer, uint16_t bufsize)
             peq_preset_id_t slot = (peq_preset_id_t)pkt->band_idx;
             if (slot < PEQ_USER_SLOT_COUNT) {
                 peq_dsp_select_preset(slot);
+                oled_display_set_unsaved_dirty(true);
                 char name[24] = {0};
                 peq_dsp_get_current_preset(name);
                 oled_display_set_eq_preset(name);
@@ -104,6 +108,7 @@ void webhid_hid_handle_set_report(const uint8_t *buffer, uint16_t bufsize)
 
         case WEBHID_CMD_SAVE_TO_PRESET: {
             peq_dsp_save_user_profile_nvs();
+            oled_display_set_unsaved_dirty(false);
             oled_display_show_eq_overlay("Saved to DAC");
             ESP_LOGI(TAG, "WebHID explicit commit: Active slot & dynamics saved to NVS.");
             break;
@@ -112,6 +117,7 @@ void webhid_hid_handle_set_report(const uint8_t *buffer, uint16_t bufsize)
         case WEBHID_CMD_RESET_TO_PRESET: {
             int cur_slot = (int)peq_dsp_get_current_preset(NULL);
             peq_dsp_reset_slot_to_flat(cur_slot);
+            oled_display_set_unsaved_dirty(false);
             char name[24] = {0};
             peq_dsp_get_current_preset(name);
             oled_display_set_eq_preset(name);
@@ -122,6 +128,7 @@ void webhid_hid_handle_set_report(const uint8_t *buffer, uint16_t bufsize)
         case WEBHID_CMD_SET_AB_BYPASS: {
             bool bypass = (pkt->band_idx != 0);
             peq_dsp_set_ab_bypass(bypass);
+            oled_display_set_unsaved_dirty(true);
             oled_display_invalidate_curve();
             oled_display_show_eq_overlay(bypass ? "A/B: EQ Bypass" : "A/B: EQ Active");
             break;
@@ -130,6 +137,7 @@ void webhid_hid_handle_set_report(const uint8_t *buffer, uint16_t bufsize)
         case WEBHID_CMD_SET_DUAL_MONO: {
             bool linked = (pkt->band_idx != 0);
             peq_dsp_set_linked_stereo(linked);
+            oled_display_set_unsaved_dirty(true);
             oled_display_invalidate_curve();
             oled_display_show_eq_overlay(linked ? "Stereo Linked" : "Dual-Mono L/R");
             break;
@@ -165,6 +173,7 @@ void webhid_hid_handle_set_report(const uint8_t *buffer, uint16_t bufsize)
             peq_dsp_set_fir_enabled(fir_en);
             peq_dsp_set_oled_view(view);
             oled_display_set_playback_view((oled_playback_view_t)view);
+            oled_display_set_unsaved_dirty(true);
             oled_display_invalidate_curve();
             oled_display_show_eq_overlay("Dynamics Updated");
             webhid_peq_send_band_report(WEBHID_REPORT_SUB_EXT_STATE);
@@ -177,6 +186,7 @@ void webhid_hid_handle_set_report(const uint8_t *buffer, uint16_t bufsize)
             peq_dsp_set_auto_mute_sec(auto_mute);
             peq_dsp_set_oled_dim_sec(oled_dim);
             oled_display_set_dim_sec(oled_dim);
+            oled_display_set_unsaved_dirty(true);
             oled_display_show_eq_overlay("Power Cfg Set");
             break;
         }
@@ -186,6 +196,7 @@ void webhid_hid_handle_set_report(const uint8_t *buffer, uint16_t bufsize)
             if (slot_id < PEQ_USER_SLOT_COUNT) {
                 peq_dsp_reset_slot_to_flat(slot_id);
                 if ((int)slot_id == (int)peq_dsp_get_current_preset(NULL)) {
+                    oled_display_set_unsaved_dirty(false);
                     char cur_name[24] = {0};
                     peq_dsp_get_current_preset(cur_name);
                     oled_display_set_eq_preset(cur_name);
@@ -222,6 +233,7 @@ void webhid_hid_handle_set_report(const uint8_t *buffer, uint16_t bufsize)
                 .exciter_freq_hz = exc_freq,
             };
             peq_dsp_set_harmonics_cfg(&cfg);
+            oled_display_set_unsaved_dirty(true);
             oled_display_notify_activity();
             webhid_peq_send_band_report(WEBHID_REPORT_SUB_EXT_STATE);
             break;
@@ -236,6 +248,7 @@ void webhid_hid_handle_set_report(const uint8_t *buffer, uint16_t bufsize)
             cfg.crossfeed_level = (uint8_t)(pkt->freq_hz <= 3 ? pkt->freq_hz : 3);
             memcpy(&cfg.custom_matrix[0][0], &pkt->reserved[0], sizeof(float) * 4);
             peq_dsp_set_mixer(&cfg);
+            oled_display_set_unsaved_dirty(true);
             oled_display_show_eq_overlay("Mixer Updated");
             break;
         }
@@ -260,6 +273,9 @@ void webhid_hid_handle_set_report(const uint8_t *buffer, uint16_t bufsize)
             }
             esp_err_t ferr = peq_dsp_upload_fir_chunk(ch, total_taps, offset, count, taps_buf, commit);
             if (ferr == ESP_OK && (total_taps == 0 || (uint32_t)offset + count >= total_taps)) {
+                if (!commit) {
+                    oled_display_set_unsaved_dirty(true);
+                }
                 oled_display_show_eq_overlay(total_taps == 0 ? "FIR Cleared" : "FIR Loaded");
             }
             break;
@@ -291,6 +307,7 @@ void webhid_hid_handle_set_report(const uint8_t *buffer, uint16_t bufsize)
                 peq_dsp_set_oled_view(pkt->enabled);
                 oled_display_set_playback_view((oled_playback_view_t)pkt->enabled);
             }
+            oled_display_set_unsaved_dirty(true);
             oled_display_invalidate_curve();
             webhid_peq_notify_state_changed();
             break;
@@ -334,9 +351,11 @@ void webhid_hid_handle_set_report(const uint8_t *buffer, uint16_t bufsize)
                 .enabled = (filter_type != PEQ_FILTER_BYPASS)
             };
             peq_dsp_update_user_band(band_idx, &band);
+            oled_display_set_unsaved_dirty(true);
             oled_display_invalidate_curve();
         } else if (cmd == 0x02) {
             peq_dsp_save_user_profile_nvs();
+            oled_display_set_unsaved_dirty(false);
             oled_display_show_eq_overlay("Saved to DAC");
         }
     }

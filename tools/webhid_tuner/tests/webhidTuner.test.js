@@ -70,6 +70,7 @@ import {
   buildFullBackupPayload,
   parseFullBackupJson,
 } from '../src/io/backupSchema.js';
+import { restoreParsedBackup } from '../src/hooks/usePresetTransfer.js';
 import {
   computeRecommendedPreampDb,
   exportEqualizerApoText,
@@ -924,5 +925,214 @@ describe('WebHID Tuner DSP, Protocol & Parsers', () => {
     expect(bundle.parameters.leftBands[0].freq).toBe(80);
     expect(bundle.parameters.harmonics.exciterModeLabel).toBe('Tape');
     expect(bundle.fwLogs).toContain('DEBUG_SUITE');
+  });
+
+  it('requires both toneBassDb and toneTrebleDb to set bit 0x80 in encodeSetDspPro()', () => {
+    const bassOnly = encodeSetDspPro({ toneBassDb: 2.0 });
+    expect(bassOnly[3] & 0x80).toBe(0);
+    expect(bassOnly[12]).toBe(0);
+    expect(bassOnly[13]).toBe(0);
+
+    const trebleOnly = encodeSetDspPro({ toneTrebleDb: -1.5 });
+    expect(trebleOnly[3] & 0x80).toBe(0);
+    expect(trebleOnly[12]).toBe(0);
+    expect(trebleOnly[13]).toBe(0);
+
+    const both = encodeSetDspPro({ toneBassDb: 2.0, toneTrebleDb: -1.5 });
+    const dv = new DataView(both.buffer);
+    expect(both[3] & 0x80).toBe(0x80);
+    expect(dv.getInt8(12)).toBe(20);
+    expect(dv.getInt8(13)).toBe(-15);
+  });
+
+  it('restores docs/protocol/backup_v1_sample.json cleanly in connected and offline modes', async () => {
+    const fs = await import('node:fs');
+    const path = await import('node:path');
+    const samplePath = path.resolve(process.cwd(), '../../docs/protocol/backup_v1_sample.json');
+    const parsed = parseFullBackupJson(fs.readFileSync(samplePath, 'utf8'));
+
+    // Connected restore: verifies 0x0C power config and final 0x04(slot=1) -> 0x05 -> fetchAllSlotState order
+    const sentPackets = [];
+    const callOrder = [];
+    let slotNames = Array.from({ length: 8 }, (_, i) => `Slot ${i + 1}`);
+    let mixerState = null;
+    let dynamicsState = null;
+    let harmonicsState = null;
+    let dspProState = null;
+    let cleanArg = null;
+
+    await restoreParsedBackup({
+      parsed,
+      connected: true,
+      sendReport: async (pkt) => {
+        sentPackets.push(pkt);
+        callOrder.push(`send:${pkt[2]}`);
+      },
+      fetchAllSlotState: async () => {
+        callOrder.push('fetchAllSlotState');
+      },
+      pushProfileToDac: async () => {
+        callOrder.push('pushProfileToDac');
+      },
+      setSlotNames: (updater) => {
+        slotNames = updater(slotNames);
+      },
+      setMixer: (m) => {
+        mixerState = m;
+      },
+      setDynamics: (d) => {
+        dynamicsState = d;
+      },
+      setHarmonics: (h) => {
+        harmonicsState = h;
+      },
+      setDspPro: (p) => {
+        dspProState = p;
+      },
+      setActiveSlotIdx: () => {},
+      setLinkedStereo: () => {},
+      setSelectedChannel: () => {},
+      setPreampDb: () => {},
+      setLeftBands: () => {},
+      setRightBands: () => {},
+      onMarkClean: (flag) => {
+        cleanArg = flag;
+      },
+      delayFn: async () => {},
+    });
+
+    expect(slotNames[0]).toBe('HD 600');
+    expect(slotNames[1]).toBe('GEQ Studio');
+    expect(mixerState?.mode).toBe(4);
+    expect(dynamicsState?.autoMuteSec).toBe(15);
+    expect(harmonicsState?.bassAmount).toBe(55);
+    expect(dspProState?.toneBassDb).toBeCloseTo(2.5, 2);
+    expect(cleanArg).toBe(true);
+
+    const powerPkt = sentPackets.find((p) => p[2] === CMD_SET_POWER_CFG);
+    expect(powerPkt).toBeDefined();
+    const powerDv = new DataView(powerPkt.buffer);
+    expect(powerDv.getUint16(6, true)).toBe(15);
+    expect(powerDv.getUint16(10, true)).toBe(90);
+
+    const selectSlot1Idx = callOrder.reduce(
+      (last, ev, idx) =>
+        ev === `send:${CMD_SELECT_PROFILE}` &&
+        sentPackets[callOrder.slice(0, idx + 1).filter((e) => e.startsWith('send:')).length - 1][3] === 1
+          ? idx
+          : last,
+      -1
+    );
+    const finalSelectIdx = callOrder.lastIndexOf(`send:${CMD_SELECT_PROFILE}`);
+    const finalSaveIdx = callOrder.lastIndexOf(`send:${CMD_SAVE_TO_PRESET}`);
+    const fetchIdx = callOrder.lastIndexOf('fetchAllSlotState');
+
+    expect(selectSlot1Idx).toBe(finalSelectIdx);
+    expect(finalSelectIdx).toBeGreaterThan(-1);
+    expect(finalSaveIdx).toBeGreaterThan(finalSelectIdx);
+    expect(fetchIdx).toBeGreaterThan(finalSaveIdx);
+
+    // Offline restore: loads activeSlotIdx (1) and GEQ Studio bands without sending HID reports
+    const offlineSent = [];
+    let offlineSlotIdx = -1;
+    let offlineLinked = true;
+    let offlineCh = -1;
+    let offlinePreamp = 0;
+    let offlineLeft = [];
+    let offlineRight = [];
+    let offlineClean = null;
+
+    await restoreParsedBackup({
+      parsed,
+      connected: false,
+      sendReport: async (pkt) => offlineSent.push(pkt),
+      fetchAllSlotState: async () => {
+        throw new Error('should not fetch when offline');
+      },
+      pushProfileToDac: async () => {
+        throw new Error('should not push when offline');
+      },
+      setSlotNames: () => {},
+      setMixer: () => {},
+      setDynamics: () => {},
+      setHarmonics: () => {},
+      setDspPro: () => {},
+      setActiveSlotIdx: (idx) => {
+        offlineSlotIdx = idx;
+      },
+      setLinkedStereo: (linked) => {
+        offlineLinked = linked;
+      },
+      setSelectedChannel: (ch) => {
+        offlineCh = ch;
+      },
+      setPreampDb: (db) => {
+        offlinePreamp = db;
+      },
+      setLeftBands: (b) => {
+        offlineLeft = b;
+      },
+      setRightBands: (b) => {
+        offlineRight = b;
+      },
+      onMarkClean: (flag) => {
+        offlineClean = flag;
+      },
+      delayFn: async () => {},
+    });
+
+    expect(offlineSent).toHaveLength(0);
+    expect(offlineSlotIdx).toBe(1);
+    expect(offlineLinked).toBe(false);
+    expect(offlineCh).toBe(CH_LEFT);
+    expect(offlinePreamp).toBeCloseTo(-2.0, 2);
+    expect(isGeqBandLayout(offlineLeft)).toBe(true);
+    expect(isGeqBandLayout(offlineRight)).toBe(true);
+    expect(offlineClean).toBe(true);
+
+    // Offline fallback: when activeSlotIdx is absent from slots, falls back to slots[0]
+    let fallbackSlotIdx = -1;
+    let fallbackLinked = false;
+    let fallbackCh = -1;
+    let fallbackPreamp = 0;
+    let fallbackLeft = [];
+
+    await restoreParsedBackup({
+      parsed: { ...parsed, activeSlotIdx: 5 },
+      connected: false,
+      sendReport: async () => {},
+      fetchAllSlotState: async () => {},
+      pushProfileToDac: async () => {},
+      setSlotNames: () => {},
+      setMixer: () => {},
+      setDynamics: () => {},
+      setHarmonics: () => {},
+      setDspPro: () => {},
+      setActiveSlotIdx: (idx) => {
+        fallbackSlotIdx = idx;
+      },
+      setLinkedStereo: (linked) => {
+        fallbackLinked = linked;
+      },
+      setSelectedChannel: (ch) => {
+        fallbackCh = ch;
+      },
+      setPreampDb: (db) => {
+        fallbackPreamp = db;
+      },
+      setLeftBands: (b) => {
+        fallbackLeft = b;
+      },
+      setRightBands: () => {},
+      onMarkClean: () => {},
+      delayFn: async () => {},
+    });
+
+    expect(fallbackSlotIdx).toBe(0);
+    expect(fallbackLinked).toBe(true);
+    expect(fallbackCh).toBe(CH_LINKED);
+    expect(fallbackPreamp).toBeCloseTo(-3.5, 2);
+    expect(fallbackLeft).toHaveLength(2);
+    expect(fallbackLeft[0].freq).toBe(80);
   });
 });
