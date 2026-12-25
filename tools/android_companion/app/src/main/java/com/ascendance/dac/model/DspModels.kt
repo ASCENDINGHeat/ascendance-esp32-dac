@@ -93,7 +93,18 @@ data class DynamicsConfig(
     val firTapsL: Int = 0,
     val firTapsR: Int = 0,
     val firMaxTaps: Int = 256
-)
+) {
+    fun clamped(): DynamicsConfig = copy(
+        autoPreampDb = (if (autoPreampDb.isFinite()) autoPreampDb else 0.0f).coerceIn(-18.0f, 0.0f),
+        loudnessMode = loudnessMode.coerceIn(0, LoudnessMode.entries.lastIndex),
+        oledView = oledView.coerceIn(0, OledViewMode.entries.lastIndex),
+        autoMuteSec = autoMuteSec.coerceIn(0, 3600),
+        oledDimSec = oledDimSec.coerceIn(0, 3600),
+        firTapsL = firTapsL.coerceIn(0, 256),
+        firTapsR = firTapsR.coerceIn(0, 256),
+        firMaxTaps = firMaxTaps.coerceIn(128, 256)
+    )
+}
 
 @Serializable
 data class HarmonicsConfig(

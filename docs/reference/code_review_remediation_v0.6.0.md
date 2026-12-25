@@ -115,3 +115,65 @@ This specification tracks all 10 verified findings (`4 P1`, `5 P2`, `1 P3`) from
 - [x] Android `pushLocalPresetToSlot()` completes all `sendStatePackets()` calls before `renameActiveSlot()` and `buildSaveToPreset()`.
 - [x] `encodeSetDspPro({ toneBassDb: 2.0 })` without `toneTrebleDb` leaves bit `0x80` clear; passing both sets bit `0x80`.
 - [x] WebHID (`22/22` Vitest + `npm run build` + inline `<script>` syntax check) and Android (`25/25` JUnit `testDebugUnitTest` + `lintDebug`) passed locally; `Build ASCENDANCE Debug Suite` CI run `51294314354` passed green on `ce3ba34` (WebHID `9s`, Android `1m48s`, ESP-IDF v6.1 Firmware `2m26s`).
+
+---
+
+## Post-`ce3ba34` Review Follow-Up (Fixes #1–#8)
+
+Post-merge code review of commit `ce3ba34` (`WP-H1`..`WP-H3`) identified 8 follow-up hardening items (`3` High, `4` Medium, `1` Test/Doc). All 8 fixes are implemented and verified locally in the working tree; full ESP-IDF v6.1 firmware (`idf.py`) and Android APK (`assembleDebug` / `assembleRelease`) CI builds remain deferred to GitHub Actions on push.
+
+### Follow-Up Overview
+
+| Fix | Severity | Subsystem | Modified / Added Files | Status |
+| :--- | :--- | :--- | :--- | :--- |
+| **#1** | **High** | WebHID & Android `0xFD` Sync | `useAscendanceDevice.js`, `HidStateReducer.kt`, `HidSyncController.kt` | `[x] Verified locally (CI pending push)` |
+| **#2** | **High** | Firmware OLED ↔ HID Reports | `main/ui/ui_menu_ctrl.c` | `[x] Verified locally (CI pending push)` |
+| **#3** | **High** | Firmware Debug Log Stack Frame | `main/hal/debug_suite_log.c` | `[x] Verified locally (CI pending push)` |
+| **#4** | **Medium** | Backup `dynamics` & Slot Validation | `backupSchema.js`, `usePresetTransfer.js`, `DspModels.kt`, `BackupCodec.kt`, `PresetLibraryController.kt` | `[x] Verified locally (CI pending push)` |
+| **#5** | **Medium** | WebHID Post-`0x05` Settle Delay | `tools/webhid_tuner/src/hooks/usePresetTransfer.js` | `[x] Verified locally (CI pending push)` |
+| **#6** | **Medium** | Android Restore Cancellation & Clean State | `tools/android_companion/.../PresetLibraryController.kt` | `[x] Verified locally (CI pending push)` |
+| **#7** | **Medium** | Firmware Auto-Preamp Optimization | `main/dsp/dsp_curve_preamp.c` | `[x] Verified locally (CI pending push)` |
+| **#8** | **Tests/Doc** | Android Test Coverage & Remediation Doc | `HidSyncControllerTest.kt` *(new)*, `PresetLibraryControllerTest.kt`, `webhidTuner.test.js`, `code_review_remediation_v0.6.0.md` | `[x] Verified locally (CI pending push)` |
+
+### Implemented Fixes (#1–#8)
+
+1. **Fix #1 (High) — Preset-switch `0xFD` client resync:**
+   - **Root Cause:** Hardware preset switches emit `0xFD` (`ExtendedStateReport`), which carries `slotIdx`, `slotName`, `dynamics`, `harmonics`, and `dspPro`, but omits per-slot `bands`, `preampDb`, and `linkedStereo`, leaving client UI state stale after on-DAC slot changes.
+   - **Fix (`tools/webhid_tuner/src/hooks/useAscendanceDevice.js`, `tools/android_companion/.../ui/HidStateReducer.kt`, `HidSyncController.kt`):** WebHID tracks synchronous `activeSlotIdxRef`, `backupBusyRef`, `resyncInFlightRef`, and `resyncPendingRef` with pure `classifyExtStateResync()` so incoming `0xFD` slot transitions (outside `backupBusy` and initial `0x01` profile syncs) invoke `fetchAllSlotState()` and coalesce a follow-up sync if another switch arrives mid-flight. Android bounds-guards `activeSlot` in `HidStateReducer.kt` and triggers `syncFromHardware()` from `HidSyncController.handleIncomingMessage()` on valid `ExtendedStateReport` slot changes with `CoroutineStart.LAZY` `syncJob` tracking, `pendingResync` coalescing, `suppressOfflineDraftTracking` gating, and disconnect cancellation.
+2. **Fix #2 (High) — OLED `AB_BYPASS`, `PREAMP`, and `CROSSFEED` HID notifications:**
+   - **Root Cause:** `MENU_EQ_AB_BYPASS`, `MENU_EQ_PREAMP`, and `MENU_TONE_CROSSFEED` emitted only `0xFD`, which does not carry `ab_bypass`/`preamp_gain_db` (`0x01` profile report) or `mixer` (`0x13` / `0xFE`); TinyUSB HID instance 0 also has a single 64-byte IN report slot.
+   - **Fix (`main/ui/ui_menu_ctrl.c`):** Pass `notify_hid = false` to `menu_commit_change()` and emit `webhid_peq_send_band_report(0)` for `MENU_EQ_AB_BYPASS` and `MENU_EQ_PREAMP`, and `webhid_peq_send_band_report(WEBHID_REPORT_SUB_MATRIX)` (`0xFE`) for `MENU_TONE_CROSSFEED`.
+3. **Fix #3 (High) — Reduce stack pressure in `debug_log_vprintf_hook()`:**
+   - **Root Cause:** Allocating `char fmt_buf[320]` directly in `debug_log_vprintf_hook()` inflated stack usage on ISR and Core 1 `audio_dsp_task` callers that return early without pushing to `s_log_ring`.
+   - **Fix (`main/hal/debug_suite_log.c`):** Isolated `fmt_buf[320]`, `vsnprintf()`, and the `s_log_lock` ring push into `__attribute__((noinline)) debug_log_push_formatted()`, leaving `debug_log_vprintf_hook()` lean for `s_orig_vprintf` and ISR/Core-1 early returns.
+4. **Fix #4 (Medium) — JSON backup validation for `dynamics` (`0x0C`) and slot indices:**
+   - **Root Cause:** Backup parsing/restoration lacked strict clamping for `dynamics` (`0x0B`/`0x0C` fields), allowed fractional or coerced empty-string/boolean slot indices in WebHID, and accepted non-plain-object `global` sections (`dynamics`, `harmonics`, `dspPro`).
+   - **Fix (`tools/webhid_tuner/src/io/backupSchema.js`, `usePresetTransfer.js`, `tools/android_companion/.../model/DspModels.kt`, `dsp/BackupCodec.kt`, `ui/PresetLibraryController.kt`):** Added `isPlainObject()`, `toSafeInt()` (`Math.trunc`), `toSafeFloat()`, and `sanitizeDynamicsConfig()` in WebHID and normalized `activeSlotIdx`/`slotIdx`/`dynamics` in `restoreParsedBackup()`; added `DynamicsConfig.clamped()` on Android and applied it in `BackupCodec` (`encodeFullBackup`/`decodeFullBackup`) and `PresetLibraryController.restoreFullBackupSuspend()`.
+5. **Fix #5 (Medium) — WebHID post-`0x05` settle delay:**
+   - **Root Cause:** Connected backup restore called `fetchAllSlotState()` immediately after `encodeSaveToPreset()` (`0x05`) without waiting for NVS commit completion.
+   - **Fix (`tools/webhid_tuner/src/hooks/usePresetTransfer.js`):** Added `await delayFn(40)` strictly between `encodeSaveToPreset()` and `fetchAllSlotState()` (matching per-slot delays and Android's `delay(40)`).
+6. **Fix #6 (Medium) — Android `restoreFullBackupSuspend()` cancellation & clean state:**
+   - **Root Cause:** `catch (t: Throwable)` swallowed coroutine `CancellationException` into `statusBanner`, and the connected restore branch skipped `onMarkClean(true)`.
+   - **Fix (`tools/android_companion/.../ui/PresetLibraryController.kt`):** Added `catch (e: CancellationException) { throw e }` ahead of `catch (t: Throwable)`, cleared `pendingOfflineDraft`/`hasUnsavedChanges` in the connected branch, and invoked `onMarkClean(true)` across both connected and offline restore paths.
+7. **Fix #7 (Medium) — Optimize `compute_auto_preamp_db()`:**
+   - **Root Cause:** `compute_auto_preamp_db()` evaluated identical L/R channels twice when linked and invoked `tan(0.5 * w)`, `cos(2.0 * w)`, and `sin(2.0 * w)` inside the per-biquad inner loop.
+   - **Fix (`main/dsp/dsp_curve_preamp.c`):** Detected `linked_equal` (`bq_r == bq_l` or `memcmp == 0`) to skip redundant channel R magnitude and active-band sweeps (preserving `max(mag_l, 1.0)` semantics when `bq_r == NULL || nb_r <= 0`), and computed `cw`, `sw`, `c2w`, `s2w`, and numerically stable `tan_half_w` once per frequency point in `eval_total_mag_sq_at_w()` and `peq_dsp_eval_curve_db()`.
+8. **Fix #8 (Tests & Doc) — Android test coverage & remediation doc:**
+   - **Fix (`tools/android_companion/app/src/test/java/com/ascendance/dac/HidSyncControllerTest.kt`, `PresetLibraryControllerTest.kt`, `tools/webhid_tuner/tests/webhidTuner.test.js`):** Added `HidSyncControllerTest.kt` (`5` tests covering `pushCurrentStateToHardware(commitToNvs = false/true)`, `0xFD` slot-change resync/coalescing, and USB disconnect cancellation), added `0x09`/`0x0B`/`0x0E`/`0x0F`-before-`0x04`/`0x05` ordering, `onMarkClean(true)`, `CancellationException`, and `DynamicsConfig.clamped()` assertions in `PresetLibraryControllerTest.kt`, added WebHID tests for `classifyExtStateResync()`, `sanitizeDynamicsConfig()`, `parseFullBackupJson()`, and post-`0x05` delay ordering, and updated this document.
+
+### Local Verification Results (Post-`ce3ba34`)
+
+- **WebHID (`tools/webhid_tuner/`):**
+  - `node --stack-size=8192 ./node_modules/vitest/vitest.mjs run --pool=forks --no-file-parallelism`: **25/25 passed** (`tests/webhidTuner.test.js`, `0` failed, `0` skipped).
+  - `npm run build`: **PASS** (`dist/index.html`, `258.2 KB`; gitignored and untracked).
+  - Inline `<script>` syntax verification (`257,386` bytes): **PASS** via `new Function(...)` and `node --check`.
+- **Android Companion (`tools/android_companion/`, Gradle 8.11.1, `ANDROID_HOME=/root/android-sdk`):**
+  - `gradle testDebugUnitTest lintDebug --console=plain`: **PASS** (`BUILD SUCCESSFUL in 57s`).
+  - Unit tests: **32/32 passed** (`BiquadMathTest` 2, `EqualizerApoCodecTest` 2, `HidSyncControllerTest` 5, `PeqPacketCodecTest` 18, `PresetLibraryControllerTest` 5; `0` failures, `0` errors, `0` skipped).
+  - `lintDebug`: **PASS** (**0 errors**, 23 pre-existing warnings).
+- **Firmware C (`main/`, host `clang` 21.1.8 `aarch64-unknown-linux-android24`):**
+  - Isolated `-Wall -Wextra -Werror` compiles: **PASS** (0 warnings/errors) for `main/ui/ui_menu_ctrl.c`, `main/hal/debug_suite_log.c` (`-DCONFIG_ASCENDANCE_DEBUG_SUITE=1`), and `main/dsp/dsp_curve_preamp.c` (with `main/dsp/dsp_biquad.c`).
+  - Stack frame check (`clang -O2 -Wframe-larger-than=256 -DCONFIG_ASCENDANCE_DEBUG_SUITE=1`): **PASS** — `debug_log_vprintf_hook()` frame `<= 256 B` (0 warnings); only `__attribute__((noinline)) debug_log_push_formatted()` (`384 B`, containing `fmt_buf[320]`) exceeds `256 B`.
+  - Host behavioral harnesses (`ui_menu_ctrl.c`, `debug_suite_log.c`): **PASS** (`ALL ASSERTIONS PASSED`).
+  - Host 10-case differential test on `compute_auto_preamp_db()` vs. unoptimized dual-channel reference: **PASS** (`max |diff| = 0.000e+00 dB < 1e-6 dB`).
+- **Deferred CI Builds:** Full ESP-IDF v6.1 firmware compilation (`idf.py`) and full Android APK builds (`assembleDebug` / `assembleRelease`) were intentionally deferred to GitHub Actions CI on push.

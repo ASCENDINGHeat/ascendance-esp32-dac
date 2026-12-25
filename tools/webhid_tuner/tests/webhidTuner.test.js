@@ -69,7 +69,9 @@ import {
   BACKUP_SCHEMA_V1,
   buildFullBackupPayload,
   parseFullBackupJson,
+  sanitizeDynamicsConfig,
 } from '../src/io/backupSchema.js';
+import { classifyExtStateResync } from '../src/hooks/useAscendanceDevice.js';
 import { restoreParsedBackup } from '../src/hooks/usePresetTransfer.js';
 import {
   computeRecommendedPreampDb,
@@ -998,7 +1000,9 @@ describe('WebHID Tuner DSP, Protocol & Parsers', () => {
       onMarkClean: (flag) => {
         cleanArg = flag;
       },
-      delayFn: async () => {},
+      delayFn: async (ms) => {
+        callOrder.push(`delay:${ms}`);
+      },
     });
 
     expect(slotNames[0]).toBe('HD 600');
@@ -1030,7 +1034,8 @@ describe('WebHID Tuner DSP, Protocol & Parsers', () => {
     expect(selectSlot1Idx).toBe(finalSelectIdx);
     expect(finalSelectIdx).toBeGreaterThan(-1);
     expect(finalSaveIdx).toBeGreaterThan(finalSelectIdx);
-    expect(fetchIdx).toBeGreaterThan(finalSaveIdx);
+    expect(callOrder[finalSaveIdx + 1]).toBe('delay:40');
+    expect(fetchIdx).toBeGreaterThan(finalSaveIdx + 1);
 
     // Offline restore: loads activeSlotIdx (1) and GEQ Studio bands without sending HID reports
     const offlineSent = [];
@@ -1134,5 +1139,220 @@ describe('WebHID Tuner DSP, Protocol & Parsers', () => {
     expect(fallbackPreamp).toBeCloseTo(-3.5, 2);
     expect(fallbackLeft).toHaveLength(2);
     expect(fallbackLeft[0].freq).toBe(80);
+  });
+
+  it('classifies 0xFD preset-switch resync transitions without redundant or overlapping syncs', () => {
+    expect(
+      classifyExtStateResync({ prevSlot: 0, nextSlot: 2, backupBusy: false, resyncInFlight: false })
+    ).toBe('sync');
+    expect(
+      classifyExtStateResync({ prevSlot: 0, nextSlot: 2, backupBusy: false, resyncInFlight: true })
+    ).toBe('queue');
+    expect(
+      classifyExtStateResync({ prevSlot: 0, nextSlot: 2, backupBusy: true, resyncInFlight: false })
+    ).toBe('none');
+    expect(
+      classifyExtStateResync({ prevSlot: 3, nextSlot: 3, backupBusy: false, resyncInFlight: false })
+    ).toBe('none');
+    expect(classifyExtStateResync({ prevSlot: 0, nextSlot: -1 })).toBe('none');
+    expect(classifyExtStateResync({ prevSlot: 0, nextSlot: 8 })).toBe('none');
+    expect(classifyExtStateResync({ prevSlot: 0, nextSlot: 2.5 })).toBe('none');
+    expect(classifyExtStateResync({ prevSlot: 0, nextSlot: '2' })).toBe('none');
+    expect(classifyExtStateResync({ prevSlot: 0, nextSlot: NaN })).toBe('none');
+  });
+
+  it('sanitizes dynamics bounds, truncates backup slot indices, and rejects invalid/non-object sections', () => {
+    expect(sanitizeDynamicsConfig(null)).toEqual({
+      limiterEnabled: true,
+      autoPreampEnabled: false,
+      autoPreampDb: 0.0,
+      loudnessMode: 0,
+      firEnabled: false,
+      oledView: 0,
+      autoMuteSec: 10,
+      oledDimSec: 60,
+      firTapsL: 0,
+      firTapsR: 0,
+      firMaxTaps: 256,
+    });
+    expect(sanitizeDynamicsConfig(['bad'])).toEqual(sanitizeDynamicsConfig(undefined));
+
+    const clampedDyn = sanitizeDynamicsConfig({
+      limiterEnabled: false,
+      autoPreampEnabled: true,
+      autoPreampDb: -30,
+      loudnessMode: 1.9,
+      firEnabled: true,
+      oledView: 9,
+      autoMuteSec: 9999,
+      oledDimSec: 45.9,
+      firTapsL: 512,
+      firTapsR: -3,
+      firMaxTaps: 64,
+    });
+    expect(clampedDyn).toEqual({
+      limiterEnabled: false,
+      autoPreampEnabled: true,
+      autoPreampDb: -18.0,
+      loudnessMode: 1,
+      firEnabled: true,
+      oledView: 4,
+      autoMuteSec: 3600,
+      oledDimSec: 45,
+      firTapsL: 256,
+      firTapsR: 0,
+      firMaxTaps: 128,
+    });
+
+    const fallbackDyn = sanitizeDynamicsConfig({
+      autoPreampDb: '',
+      loudnessMode: true,
+      oledView: ' ',
+      autoMuteSec: NaN,
+      oledDimSec: Infinity,
+      firTapsL: null,
+      firTapsR: false,
+      firMaxTaps: 'bad',
+    });
+    expect(fallbackDyn.autoPreampDb).toBe(0.0);
+    expect(fallbackDyn.loudnessMode).toBe(0);
+    expect(fallbackDyn.oledView).toBe(0);
+    expect(fallbackDyn.autoMuteSec).toBe(10);
+    expect(fallbackDyn.oledDimSec).toBe(60);
+    expect(fallbackDyn.firTapsL).toBe(0);
+    expect(fallbackDyn.firTapsR).toBe(0);
+    expect(fallbackDyn.firMaxTaps).toBe(256);
+
+    const parsed = parseFullBackupJson(
+      JSON.stringify({
+        activeSlotIdx: 2.9,
+        global: {
+          mixer: ['not', 'an', 'object'],
+          dynamics: 'not-an-object',
+          harmonics: 42,
+          dspPro: [],
+        },
+        slots: [
+          'skip-non-object',
+          { slotIdx: 1.8, name: 'Truncated', leftBands: createDefaultBands(3) },
+          { slotIdx: '', name: 'EmptyIdx', leftBands: createDefaultBands(3) },
+          { slotIdx: true, name: 'BoolIdx', leftBands: createDefaultBands(3) },
+        ],
+      })
+    );
+    expect(parsed.activeSlotIdx).toBe(2);
+    expect(parsed.slots).toHaveLength(3);
+    expect(parsed.slots[0].slotIdx).toBe(1);
+    expect(parsed.slots[1].slotIdx).toBe(2);
+    expect(parsed.slots[2].slotIdx).toBe(3);
+    expect(parsed.global.mixer).toBeNull();
+    expect(parsed.global.dynamics).toBeNull();
+    expect(parsed.global.harmonics).toBeNull();
+    expect(parsed.global.dspPro).toBeNull();
+
+    const parsedHarmPro = parseFullBackupJson(
+      JSON.stringify({
+        activeSlotIdx: '',
+        global: {
+          harmonics: {
+            bassEnabled: 1,
+            exciterEnabled: 0,
+            exciterMode: 1.9,
+            bassAmount: '',
+            exciterFreq: 99999,
+          },
+          dspPro: {
+            tpdfDitherEnabled: false,
+            outputTrimLevel: 2.8,
+            dynamicBassAmount: 150,
+            toneBassDb: 9.0,
+            toneTrebleDb: -10.0,
+          },
+        },
+        slots: [{ slotIdx: 0, leftBands: createDefaultBands(3) }],
+      })
+    );
+    expect(parsedHarmPro.activeSlotIdx).toBe(0);
+    expect(parsedHarmPro.global.harmonics.bassEnabled).toBe(true);
+    expect(parsedHarmPro.global.harmonics.exciterEnabled).toBe(false);
+    expect(parsedHarmPro.global.harmonics.exciterMode).toBe(1);
+    expect(parsedHarmPro.global.harmonics.bassAmount).toBe(40);
+    expect(parsedHarmPro.global.harmonics.exciterFreq).toBe(8000);
+    expect(parsedHarmPro.global.dspPro.outputTrimLevel).toBe(2);
+    expect(parsedHarmPro.global.dspPro.dynamicBassAmount).toBe(100);
+    expect(parsedHarmPro.global.dspPro.toneBassDb).toBe(6.0);
+    expect(parsedHarmPro.global.dspPro.toneTrebleDb).toBe(-6.0);
+  });
+
+  it('sanitizes unvalidated dynamics and fractional slot indices inside restoreParsedBackup()', async () => {
+    const sent = [];
+    let dynOut = null;
+    let activeOut = -1;
+    await restoreParsedBackup({
+      parsed: {
+        activeSlotIdx: 2.9,
+        slots: [
+          {
+            slotIdx: 2.7,
+            name: 'Direct',
+            linkedStereo: true,
+            preampDb: -1.0,
+            leftBands: createDefaultBands(3),
+            rightBands: createDefaultBands(3),
+          },
+        ],
+        global: {
+          dynamics: {
+            oledView: 9,
+            loudnessMode: 5,
+            autoMuteSec: 9999,
+            oledDimSec: '',
+            limiterEnabled: false,
+          },
+        },
+      },
+      connected: true,
+      sendReport: async (pkt) => sent.push(pkt),
+      fetchAllSlotState: async () => {},
+      pushProfileToDac: async () => {},
+      setSlotNames: () => {},
+      setMixer: () => {},
+      setDynamics: (d) => {
+        dynOut = d;
+      },
+      setHarmonics: () => {},
+      setDspPro: () => {},
+      setActiveSlotIdx: (i) => {
+        activeOut = i;
+      },
+      setLinkedStereo: () => {},
+      setSelectedChannel: () => {},
+      setPreampDb: () => {},
+      setLeftBands: () => {},
+      setRightBands: () => {},
+      onMarkClean: () => {},
+      delayFn: async () => {},
+    });
+
+    expect(dynOut).toEqual({
+      limiterEnabled: false,
+      autoPreampEnabled: false,
+      autoPreampDb: 0.0,
+      loudnessMode: 2,
+      firEnabled: false,
+      oledView: 4,
+      autoMuteSec: 3600,
+      oledDimSec: 60,
+      firTapsL: 0,
+      firTapsR: 0,
+      firMaxTaps: 256,
+    });
+    const powerPkt = sent.find((p) => p[2] === CMD_SET_POWER_CFG);
+    const powerDv = new DataView(powerPkt.buffer);
+    expect(powerDv.getUint16(6, true)).toBe(3600);
+    expect(powerDv.getUint16(10, true)).toBe(60);
+    const selectPkts = sent.filter((p) => p[2] === CMD_SELECT_PROFILE);
+    expect(selectPkts.every((p) => p[3] === 2)).toBe(true);
+    expect(activeOut).toBe(-1);
   });
 });

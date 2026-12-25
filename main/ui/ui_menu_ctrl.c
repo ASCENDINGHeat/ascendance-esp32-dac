@@ -273,7 +273,9 @@ static void handle_menu_click_eq(void)
         break;
     case MENU_EQ_AB_BYPASS:
         peq_dsp_set_ab_bypass(!peq_dsp_get_ab_bypass());
-        menu_commit_change(true, true);
+        // Skip 0xFD so TinyUSB's single IN slot is free for the 0x01 profile report
+        menu_commit_change(true, false);
+        webhid_peq_send_band_report(0);
         break;
     case MENU_EQ_PREAMP: {
         peq_profile_t prof;
@@ -281,7 +283,8 @@ static void handle_menu_click_eq(void)
         float g = prof.preamp_gain_db - 2.0f;
         if (g < -6.5f) g = 0.0f;
         peq_dsp_set_preamp(g);
-        menu_commit_change(true, true);
+        menu_commit_change(true, false);
+        webhid_peq_send_band_report(0);
         break;
     }
     case MENU_EQ_AUTO_PREAMP:
@@ -356,7 +359,8 @@ static void handle_menu_click_tone_dsp(void)
             }
             peq_dsp_set_mixer(&mixer);
         }
-        menu_commit_change(false, true);
+        menu_commit_change(false, false);
+        webhid_peq_send_band_report(WEBHID_REPORT_SUB_MATRIX);
         break;
     }
     case MENU_TONE_LIMITER:

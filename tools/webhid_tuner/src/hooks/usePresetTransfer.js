@@ -25,7 +25,11 @@ import {
   sanitizeImportedBands,
   suggestSlotNameFromSource,
 } from '../io/fileParsers.js';
-import { buildFullBackupPayload, parseFullBackupJson } from '../io/backupSchema.js';
+import {
+  buildFullBackupPayload,
+  parseFullBackupJson,
+  sanitizeDynamicsConfig,
+} from '../io/backupSchema.js';
 
 const sleepMs = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -49,9 +53,12 @@ export async function restoreParsedBackup({
   onMarkClean,
   delayFn = sleepMs,
 }) {
+  const activeSlotIdx = clamp(Math.trunc(Number(parsed.activeSlotIdx) || 0), 0, 7);
+
   for (const slot of parsed.slots) {
+    const slotIdx = clamp(Math.trunc(Number(slot.slotIdx) || 0), 0, 7);
     if (connected) {
-      await sendReport(encodeSelectProfile(slot.slotIdx));
+      await sendReport(encodeSelectProfile(slotIdx));
       await delayFn(50);
       await pushProfileToDac({
         linked: slot.linkedStereo,
@@ -59,46 +66,49 @@ export async function restoreParsedBackup({
         left: slot.leftBands,
         right: slot.rightBands,
       });
-      await sendReport(encodeRenameSlot(slot.slotIdx, slot.name));
+      await sendReport(encodeRenameSlot(slotIdx, slot.name));
       await sendReport(encodeSaveToPreset());
       await delayFn(40);
     }
-    setSlotNames((prev) => prev.map((n, i) => (i === slot.slotIdx ? slot.name : n)));
+    setSlotNames((prev) => prev.map((n, i) => (i === slotIdx ? slot.name : n)));
   }
 
-  if (parsed.global.mixer) {
+  if (parsed.global?.mixer) {
     setMixer(parsed.global.mixer);
     if (connected) await sendReport(encodeMixerConfig(parsed.global.mixer));
   }
-  if (parsed.global.dynamics) {
-    setDynamics(parsed.global.dynamics);
+  if (parsed.global?.dynamics) {
+    const safeDynamics = sanitizeDynamicsConfig(parsed.global.dynamics);
+    setDynamics(safeDynamics);
     if (connected) {
-      await sendReport(encodeDynamicsConfig(parsed.global.dynamics));
+      await sendReport(encodeDynamicsConfig(safeDynamics));
       await sendReport(
-        encodePowerConfig(
-          parsed.global.dynamics.autoMuteSec,
-          parsed.global.dynamics.oledDimSec
-        )
+        encodePowerConfig(safeDynamics.autoMuteSec, safeDynamics.oledDimSec)
       );
     }
   }
-  if (parsed.global.harmonics) {
+  if (parsed.global?.harmonics) {
     setHarmonics(parsed.global.harmonics);
     if (connected) await sendReport(encodeSetHarmonics(parsed.global.harmonics));
   }
-  if (parsed.global.dspPro) {
+  if (parsed.global?.dspPro) {
     setDspPro(parsed.global.dspPro);
     if (connected) await sendReport(encodeSetDspPro(parsed.global.dspPro));
   }
   if (connected) {
-    await sendReport(encodeSelectProfile(parsed.activeSlotIdx));
+    await sendReport(encodeSelectProfile(activeSlotIdx));
     await delayFn(60);
     await sendReport(encodeSaveToPreset());
+    // Allow firmware NVS commit (0x05) to settle before querying active slot state.
+    await delayFn(40);
     await fetchAllSlotState();
   } else {
     const targetSlot =
-      parsed.slots.find((s) => s.slotIdx === parsed.activeSlotIdx) || parsed.slots[0];
-    setActiveSlotIdx(targetSlot.slotIdx);
+      parsed.slots.find(
+        (s) => clamp(Math.trunc(Number(s.slotIdx) || 0), 0, 7) === activeSlotIdx
+      ) || parsed.slots[0];
+    const targetSlotIdx = clamp(Math.trunc(Number(targetSlot.slotIdx) || 0), 0, 7);
+    setActiveSlotIdx(targetSlotIdx);
     setLinkedStereo(targetSlot.linkedStereo);
     setSelectedChannel(targetSlot.linkedStereo ? CH_LINKED : CH_LEFT);
     setPreampDb(targetSlot.preampDb);

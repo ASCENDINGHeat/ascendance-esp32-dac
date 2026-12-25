@@ -10,6 +10,7 @@ import com.ascendance.dac.model.PeqBand
 import com.ascendance.dac.model.PeqChannel
 import com.ascendance.dac.usb.AscendanceUsbTransport
 import com.ascendance.dac.usb.PeqPacketCodec
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -398,10 +399,11 @@ internal class PresetLibraryController(
                 if (connected) sendPacket(PeqPacketCodec.buildSetMixer(m))
             }
             parsed.global.dynamics?.let { d ->
-                uiState.update { it.copy(dynamics = d) }
+                val safeDyn = d.clamped()
+                uiState.update { it.copy(dynamics = safeDyn) }
                 if (connected) {
-                    sendPacket(PeqPacketCodec.buildSetDynamics(d))
-                    sendPacket(PeqPacketCodec.buildSetPowerConfig(d.autoMuteSec, d.oledDimSec))
+                    sendPacket(PeqPacketCodec.buildSetDynamics(safeDyn))
+                    sendPacket(PeqPacketCodec.buildSetPowerConfig(safeDyn.autoMuteSec, safeDyn.oledDimSec))
                 }
             }
             parsed.global.harmonics?.let { h ->
@@ -418,6 +420,7 @@ internal class PresetLibraryController(
                 sendPacket(PeqPacketCodec.buildSaveToPreset())
                 delay(40)
                 syncFromHardware()
+                uiState.update { it.copy(pendingOfflineDraft = false, hasUnsavedChanges = false) }
             } else {
                 val targetSlot = parsed.slots.firstOrNull { it.slotIdx == parsed.activeSlotIdx } ?: parsed.slots.first()
                 uiState.update {
@@ -431,10 +434,12 @@ internal class PresetLibraryController(
                         selectedBandIdx = 0
                     )
                 }
-                onMarkClean(true)
             }
+            onMarkClean(true)
             uiState.update { it.copy(statusBanner = "Restored ${parsed.slots.size}-slot backup ($fileName).") }
             appendLog("Restored ${parsed.slots.size}-slot backup from $fileName.")
+        } catch (e: CancellationException) {
+            throw e
         } catch (t: Throwable) {
             uiState.update { it.copy(statusBanner = "Backup restore error: ${t.message}") }
         } finally {

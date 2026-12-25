@@ -26,6 +26,24 @@ import { usePresetLibrary } from './usePresetLibrary.js';
 import { useDebugSuite } from './useDebugSuite.js';
 import { useTuningHistory } from './useTuningHistory.js';
 
+export function classifyExtStateResync({
+  prevSlot,
+  nextSlot,
+  backupBusy = false,
+  resyncInFlight = false,
+}) {
+  if (
+    !Number.isInteger(nextSlot) ||
+    nextSlot < 0 ||
+    nextSlot >= 8 ||
+    nextSlot === prevSlot ||
+    backupBusy
+  ) {
+    return 'none';
+  }
+  return resyncInFlight ? 'queue' : 'sync';
+}
+
 function applyProfileBandUpdate(prev, decoded) {
   const next =
     decoded.numBands >= 1 && decoded.numBands <= 10 && prev.length !== decoded.numBands
@@ -56,6 +74,23 @@ export function useAscendanceDevice({ onClearSelection, enableDebugSuite = false
   const hidDeviceRef = useRef(null);
   const selectedChannelRef = useRef(selectedChannel);
   selectedChannelRef.current = selectedChannel;
+  const activeSlotIdxRef = useRef(0);
+  const backupBusyRef = useRef(false);
+  const resyncInFlightRef = useRef(false);
+  const resyncPendingRef = useRef(false);
+
+  const setActiveSlotIdxSynced = useCallback((nextOrUpdater) => {
+    if (typeof nextOrUpdater === 'function') {
+      setActiveSlotIdx((prev) => {
+        const next = nextOrUpdater(prev);
+        activeSlotIdxRef.current = next;
+        return next;
+      });
+    } else {
+      activeSlotIdxRef.current = nextOrUpdater;
+      setActiveSlotIdx(nextOrUpdater);
+    }
+  }, []);
 
   const liveStateRef = useRef(null);
   liveStateRef.current = {
@@ -107,6 +142,26 @@ export function useAscendanceDevice({ onClearSelection, enableDebugSuite = false
     onConnectedRef,
     onDisconnectedRef,
   });
+
+  const runSlotResync = useCallback(() => {
+    resyncInFlightRef.current = true;
+    transport
+      .fetchAllSlotState()
+      .then(() => {
+        if (hidDeviceRef.current?.opened) markClean(true);
+      })
+      .catch(() => {})
+      .finally(() => {
+        // Queue at most one follow-up sync if another hardware slot switch arrived mid-transfer.
+        if (resyncPendingRef.current && !backupBusyRef.current && hidDeviceRef.current?.opened) {
+          resyncPendingRef.current = false;
+          runSlotResync();
+        } else {
+          resyncPendingRef.current = false;
+          resyncInFlightRef.current = false;
+        }
+      });
+  }, [markClean, transport]);
 
   const applySnapshot = useCallback(
     async (snap, label) => {
@@ -226,7 +281,9 @@ export function useAscendanceDevice({ onClearSelection, enableDebugSuite = false
       }
 
       if (decoded.kind === 'extState') {
-        if (decoded.slotIdx < 8) {
+        const prevSlot = activeSlotIdxRef.current;
+        if (decoded.slotIdx >= 0 && decoded.slotIdx < 8) {
+          activeSlotIdxRef.current = decoded.slotIdx;
           setActiveSlotIdx(decoded.slotIdx);
           if (decoded.slotName) {
             setSlotNames((prev) => {
@@ -242,6 +299,19 @@ export function useAscendanceDevice({ onClearSelection, enableDebugSuite = false
         setDynamics({ ...decoded.dynamics, autoPreampEnabled: unifiedAutoPreamp });
         if (decoded.harmonics) setHarmonics(decoded.harmonics);
         if (decoded.dspPro) setDspPro({ ...decoded.dspPro, autoPreampEnabled: unifiedAutoPreamp });
+
+        // 0xFD does not carry per-slot bands/preamp/linkedStereo, so resync when the DAC switches slots.
+        const resyncAction = classifyExtStateResync({
+          prevSlot,
+          nextSlot: decoded.slotIdx,
+          backupBusy: backupBusyRef.current,
+          resyncInFlight: resyncInFlightRef.current,
+        });
+        if (resyncAction === 'queue') {
+          resyncPendingRef.current = true;
+        } else if (resyncAction === 'sync') {
+          runSlotResync();
+        }
         return;
       }
 
@@ -256,7 +326,10 @@ export function useAscendanceDevice({ onClearSelection, enableDebugSuite = false
           setSampleRateHz(decoded.sampleRateHz);
         }
         setPreampDb(decoded.preampDb);
-        if (decoded.activeSlot < 8) setActiveSlotIdx(decoded.activeSlot);
+        if (decoded.activeSlot >= 0 && decoded.activeSlot < 8) {
+          activeSlotIdxRef.current = decoded.activeSlot;
+          setActiveSlotIdx(decoded.activeSlot);
+        }
         setMixer((prev) => sanitizeMixerConfig({ ...prev, ...decoded.mixerPartial }));
 
         const isRightTarget = decoded.channel === CH_RIGHT && !decoded.linkedStereo;
@@ -276,7 +349,7 @@ export function useAscendanceDevice({ onClearSelection, enableDebugSuite = false
         }
       }
     },
-    [debug]
+    [debug, runSlotResync]
   );
 
   recordHidTraceRef.current = debug.recordHidTrace;
@@ -287,6 +360,8 @@ export function useAscendanceDevice({ onClearSelection, enableDebugSuite = false
     return undefined;
   };
   onDisconnectedRef.current = () => {
+    resyncPendingRef.current = false;
+    resyncInFlightRef.current = false;
     markClean(true);
     debug.resetDebugOnDisconnect();
   };
@@ -325,7 +400,7 @@ export function useAscendanceDevice({ onClearSelection, enableDebugSuite = false
     onMarkClean: markClean,
     liveStateRef,
     activeSlotIdx,
-    setActiveSlotIdx,
+    setActiveSlotIdx: setActiveSlotIdxSynced,
     slotNames,
     setSlotNames,
     linkedStereo,
@@ -349,6 +424,21 @@ export function useAscendanceDevice({ onClearSelection, enableDebugSuite = false
     dspPro,
     setDspPro,
   });
+
+  backupBusyRef.current = presetActions.backupBusy;
+
+  const runWithBackupBusyRef = useCallback(
+    (fn) =>
+      async (...args) => {
+        backupBusyRef.current = true;
+        try {
+          return await fn(...args);
+        } finally {
+          backupBusyRef.current = false;
+        }
+      },
+    []
+  );
 
   const wrap = useCallback(
     (fn, coalesceKey = '') =>
@@ -412,8 +502,8 @@ export function useAscendanceDevice({ onClearSelection, enableDebugSuite = false
       handlePreviewLocalPreset: presetActions.handlePreviewLocalPreset,
       handlePushLocalPresetToSlot: presetActions.handlePushLocalPresetToSlot,
       handleDeleteLocalPreset: presetActions.handleDeleteLocalPreset,
-      handleExportFullBackup: presetActions.handleExportFullBackup,
-      handleRestoreFullBackup: presetActions.handleRestoreFullBackup,
+      handleExportFullBackup: runWithBackupBusyRef(presetActions.handleExportFullBackup),
+      handleRestoreFullBackup: runWithBackupBusyRef(presetActions.handleRestoreFullBackup),
       handleImportFile: presetActions.handleImportFile,
       handleQuickImportAutoEq: presetActions.handleQuickImportAutoEq,
       handleExportApo: presetActions.handleExportApo,

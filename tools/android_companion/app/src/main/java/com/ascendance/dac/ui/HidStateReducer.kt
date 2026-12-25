@@ -15,13 +15,18 @@ internal object HidStateReducer {
         is HidIncomingMessage.MixerMatrixReport -> state.copy(mixer = msg.mixer)
 
         is HidIncomingMessage.ExtendedStateReport -> {
+            val safeSlot = if (msg.activeSlot in 0 until DspDefaults.USER_SLOT_COUNT) {
+                msg.activeSlot
+            } else {
+                state.activePresetSlot
+            }
             val updatedNames = state.slotNames.toMutableList()
             if (msg.activeSlot in updatedNames.indices) {
                 updatedNames[msg.activeSlot] = msg.slotName
             }
             val unifiedAutoPreamp = msg.dynamics.autoPreampEnabled || msg.dspPro.autoPreampEnabled
             state.copy(
-                activePresetSlot = msg.activeSlot,
+                activePresetSlot = safeSlot,
                 slotNames = updatedNames,
                 dynamics = msg.dynamics.copy(autoPreampEnabled = unifiedAutoPreamp),
                 harmonics = msg.harmonics,

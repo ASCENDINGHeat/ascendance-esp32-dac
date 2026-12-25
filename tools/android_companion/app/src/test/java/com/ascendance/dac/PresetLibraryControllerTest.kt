@@ -1,26 +1,33 @@
 package com.ascendance.dac
 
+import com.ascendance.dac.dsp.BackupCodec
 import com.ascendance.dac.model.DspDefaults
 import com.ascendance.dac.model.DspProConfig
 import com.ascendance.dac.model.DynamicsConfig
 import com.ascendance.dac.model.FilterType
 import com.ascendance.dac.model.LocalPreset
+import com.ascendance.dac.model.LoudnessMode
 import com.ascendance.dac.model.MixerConfig
 import com.ascendance.dac.model.MixerMode
+import com.ascendance.dac.model.OledViewMode
 import com.ascendance.dac.model.PeqBand
 import com.ascendance.dac.model.PeqChannel
 import com.ascendance.dac.ui.DacUiState
 import com.ascendance.dac.ui.PresetLibraryController
 import com.ascendance.dac.usb.PeqPacketCodec
 import com.ascendance.dac.usb.UsbConnectionInfo
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -75,7 +82,8 @@ class PresetLibraryControllerTest {
         )
         val sentPackets = mutableListOf<ByteArray>()
         val events = mutableListOf<String>()
-        val controller = createController(uiState, sentPackets, events)
+        val markCleanCalls = mutableListOf<Boolean>()
+        val controller = createController(uiState, sentPackets, events, markCleanCalls)
 
         runBlocking {
             controller.restoreFullBackupSuspend(rawJson, "backup_v1_sample.json")
@@ -103,11 +111,135 @@ class PresetLibraryControllerTest {
             syncEventIdx > finalSaveEventIdx
         )
 
+        val requiredGlobalCmds = listOf(
+            PeqPacketCodec.CMD_SET_DUAL_MONO,
+            PeqPacketCodec.CMD_SET_DYNAMICS,
+            PeqPacketCodec.CMD_SET_POWER_CFG,
+            PeqPacketCodec.CMD_SET_HARMONICS,
+            PeqPacketCodec.CMD_SET_DSP_PRO,
+            PeqPacketCodec.CMD_SET_MIXER
+        )
+        for (cmd in requiredGlobalCmds) {
+            val idx = events.lastIndexOf("pkt:$cmd")
+            assertTrue("Expected command 0x${cmd.toString(16)} to be emitted", idx >= 0)
+            assertTrue(
+                "Command 0x${cmd.toString(16)} must precede final CMD_SELECT_PROFILE",
+                idx < finalSelectEventIdx
+            )
+            assertTrue(
+                "Command 0x${cmd.toString(16)} must precede final CMD_SAVE_TO_PRESET",
+                idx < finalSaveEventIdx
+            )
+        }
+
         val finalSelectPkt = sentPackets.last {
             (it[2].toInt() and 0xFF) == PeqPacketCodec.CMD_SELECT_PROFILE
         }
         assertEquals(1, finalSelectPkt[3].toInt() and 0xFF)
+        assertEquals(listOf(true), markCleanCalls)
+        assertFalse(uiState.value.pendingOfflineDraft)
+        assertFalse(uiState.value.hasUnsavedChanges)
         assertFalse(uiState.value.backupBusy)
+    }
+
+    @Test
+    fun restoreFullBackupSuspendRethrowsCancellationWithoutSettingErrorBanner() {
+        val rawJson = locateBackupSample()
+        val uiState = MutableStateFlow(
+            DacUiState(usbInfo = UsbConnectionInfo(connected = true))
+        )
+        val sentPackets = mutableListOf<ByteArray>()
+        val events = mutableListOf<String>()
+        val controller = createController(uiState, sentPackets, events)
+        var cancellationRethrown = false
+
+        runBlocking {
+            val job = launch {
+                try {
+                    controller.restoreFullBackupSuspend(rawJson, "cancel.json")
+                } catch (e: CancellationException) {
+                    cancellationRethrown = true
+                    throw e
+                }
+            }
+            delay(15)
+            job.cancel()
+            job.join()
+        }
+
+        assertTrue("CancellationException must propagate out of restoreFullBackupSuspend", cancellationRethrown)
+        assertNull(uiState.value.statusBanner)
+        assertFalse(uiState.value.backupBusy)
+    }
+
+    @Test
+    fun dynamicsConfigClampedAndDecodeFullBackupEnforceBounds() {
+        val dirty = DynamicsConfig(
+            limiterEnabled = false,
+            autoPreampEnabled = true,
+            autoPreampDb = Float.NaN,
+            loudnessMode = 99,
+            firEnabled = true,
+            oledView = -4,
+            autoMuteSec = 9999,
+            oledDimSec = -10,
+            firTapsL = 512,
+            firTapsR = -5,
+            firMaxTaps = 64
+        ).clamped()
+
+        assertEquals(0.0f, dirty.autoPreampDb, 0.001f)
+        assertEquals(LoudnessMode.entries.lastIndex, dirty.loudnessMode)
+        assertEquals(0, dirty.oledView)
+        assertEquals(3600, dirty.autoMuteSec)
+        assertEquals(0, dirty.oledDimSec)
+        assertEquals(256, dirty.firTapsL)
+        assertEquals(0, dirty.firTapsR)
+        assertEquals(128, dirty.firMaxTaps)
+
+        val outOfBoundsJson = """
+            {
+              "schema": "ascendance-dac-backup-v1",
+              "version": 3,
+              "activeSlotIdx": 0,
+              "global": {
+                "dynamics": {
+                  "limiterEnabled": true,
+                  "autoPreampEnabled": true,
+                  "autoPreampDb": -40.0,
+                  "loudnessMode": 8,
+                  "firEnabled": false,
+                  "oledView": 99,
+                  "autoMuteSec": 5000,
+                  "oledDimSec": -1,
+                  "firTapsL": 300,
+                  "firTapsR": -2,
+                  "firMaxTaps": 512
+                }
+              },
+              "slots": [
+                {
+                  "slotIdx": 0,
+                  "name": "Test",
+                  "linkedStereo": true,
+                  "preampDb": 0.0,
+                  "leftBands": [{ "type": 1, "freq": 1000, "gain": 0.0, "q": 1.0 }],
+                  "rightBands": [{ "type": 1, "freq": 1000, "gain": 0.0, "q": 1.0 }]
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val decodedDyn = BackupCodec.decodeFullBackup(outOfBoundsJson).global.dynamics
+        assertNotNull(decodedDyn)
+        assertEquals(-18.0f, decodedDyn!!.autoPreampDb, 0.001f)
+        assertEquals(LoudnessMode.entries.lastIndex, decodedDyn.loudnessMode)
+        assertEquals(OledViewMode.entries.lastIndex, decodedDyn.oledView)
+        assertEquals(3600, decodedDyn.autoMuteSec)
+        assertEquals(0, decodedDyn.oledDimSec)
+        assertEquals(256, decodedDyn.firTapsL)
+        assertEquals(0, decodedDyn.firTapsR)
+        assertEquals(256, decodedDyn.firMaxTaps)
     }
 
     @Test

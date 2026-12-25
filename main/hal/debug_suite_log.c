@@ -31,6 +31,34 @@ static uint32_t       s_log_dropped  = 0;
 static vprintf_like_t s_orig_vprintf = NULL;
 static _Atomic uint8_t s_log_seq     = 0;
 
+/* Keep 320 B formatting buffer off ISR and Core 1 early-return frames */
+__attribute__((noinline))
+static void debug_log_push_formatted(const char *fmt, va_list args)
+{
+    char fmt_buf[320];
+    int len = vsnprintf(fmt_buf, sizeof(fmt_buf), fmt, args);
+    if (len <= 0) {
+        return;
+    }
+    if (len >= (int)sizeof(fmt_buf)) {
+        len = (int)sizeof(fmt_buf) - 1;
+    }
+
+    taskENTER_CRITICAL(&s_log_lock);
+    for (int i = 0; i < len; i++) {
+        uint32_t used = s_log_head - s_log_tail;
+        if (used >= DEBUG_LOG_RING_SIZE) {
+            s_log_tail++;
+            if (s_log_dropped < 0xFFFFFFFFUL) {
+                s_log_dropped++;
+            }
+        }
+        s_log_ring[s_log_head & DEBUG_LOG_MASK] = (uint8_t)fmt_buf[i];
+        s_log_head++;
+    }
+    taskEXIT_CRITICAL(&s_log_lock);
+}
+
 static int debug_log_vprintf_hook(const char *fmt, va_list args)
 {
     int ret = 0;
@@ -49,31 +77,7 @@ static int debug_log_vprintf_hook(const char *fmt, va_list args)
         return ret;
     }
 
-    {
-        char fmt_buf[320];
-        int len = vsnprintf(fmt_buf, sizeof(fmt_buf), fmt, args);
-        if (len <= 0) {
-            return ret;
-        }
-        if (len >= (int)sizeof(fmt_buf)) {
-            len = (int)sizeof(fmt_buf) - 1;
-        }
-
-        taskENTER_CRITICAL(&s_log_lock);
-        for (int i = 0; i < len; i++) {
-            uint32_t used = s_log_head - s_log_tail;
-            if (used >= DEBUG_LOG_RING_SIZE) {
-                s_log_tail++;
-                if (s_log_dropped < 0xFFFFFFFFUL) {
-                    s_log_dropped++;
-                }
-            }
-            s_log_ring[s_log_head & DEBUG_LOG_MASK] = (uint8_t)fmt_buf[i];
-            s_log_head++;
-        }
-        taskEXIT_CRITICAL(&s_log_lock);
-    }
-
+    debug_log_push_formatted(fmt, args);
     return ret;
 }
 

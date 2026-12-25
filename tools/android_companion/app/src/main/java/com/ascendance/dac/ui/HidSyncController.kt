@@ -7,6 +7,7 @@ import com.ascendance.dac.usb.AscendanceUsbTransport
 import com.ascendance.dac.usb.HidIncomingMessage
 import com.ascendance.dac.usb.PeqPacketCodec
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -29,6 +30,8 @@ internal class HidSyncController(
     private val sendPacketOverride: ((ByteArray) -> Unit)? = null
 ) {
     private val timeFmt = SimpleDateFormat("HH:mm:ss", Locale.US)
+    private var syncJob: Job? = null
+    private var pendingResync: Boolean = false
     var suppressOfflineDraftTracking: Boolean = false
         private set
 
@@ -46,22 +49,7 @@ internal class HidSyncController(
         val t = transport ?: return
         scope.launch {
             t.connectionInfo.collect { info ->
-                val wasConnected = uiState.value.usbInfo.connected
-                uiState.update { state ->
-                    state.copy(
-                        usbInfo = info,
-                        offlineDemoMode = if (info.connected) false else state.offlineDemoMode
-                    )
-                }
-                if (!wasConnected && info.connected) {
-                    syncFromHardware()
-                    if (BuildConfig.DEBUG_SUITE) {
-                        onConnectedDebugProbe()
-                    }
-                } else if (wasConnected && !info.connected) {
-                    cancelDebugProbeTimeout()
-                    debugState.update { it.copy(fwDebugSupported = false, probe = null, telemetry = null) }
-                }
+                handleConnectionInfo(info)
             }
         }
 
@@ -94,18 +82,56 @@ internal class HidSyncController(
         }
     }
 
+    internal fun handleConnectionInfo(info: com.ascendance.dac.usb.UsbConnectionInfo) {
+        val wasConnected = uiState.value.usbInfo.connected
+        uiState.update { state ->
+            state.copy(
+                usbInfo = info,
+                offlineDemoMode = if (info.connected) false else state.offlineDemoMode
+            )
+        }
+        if (!wasConnected && info.connected) {
+            syncFromHardware()
+            if (BuildConfig.DEBUG_SUITE) {
+                onConnectedDebugProbe()
+            }
+        } else if (wasConnected && !info.connected) {
+            syncJob?.cancel()
+            syncJob = null
+            pendingResync = false
+            suppressOfflineDraftTracking = false
+            cancelDebugProbeTimeout()
+            debugState.update { it.copy(fwDebugSupported = false, probe = null, telemetry = null) }
+        }
+    }
+
     fun syncFromHardware() {
         if (!uiState.value.usbInfo.connected) return
         cancelAllThrottles()
-        scope.launch {
-            suppressOfflineDraftTracking = true
-            uiState.update { it.copy(hasUnsavedChanges = false) }
-            appendLog("Syncing EQ, Matrix & Dynamics from DAC...")
-            sendFullSyncPackets()
-            delay(150)
-            suppressOfflineDraftTracking = false
-            onMarkClean(true)
+        syncJob?.cancel()
+        pendingResync = false
+        suppressOfflineDraftTracking = true
+        // Assign syncJob before start() so even Dispatchers.Unconfined sees syncJob === coroutineContext[Job].
+        val job = scope.launch(start = CoroutineStart.LAZY) {
+            try {
+                uiState.update { it.copy(hasUnsavedChanges = false) }
+                appendLog("Syncing EQ, Matrix & Dynamics from DAC...")
+                sendFullSyncPackets()
+                delay(150)
+                onMarkClean(true)
+            } finally {
+                if (syncJob === coroutineContext[Job]) {
+                    suppressOfflineDraftTracking = false
+                    syncJob = null
+                    if (pendingResync && uiState.value.usbInfo.connected && !uiState.value.backupBusy) {
+                        pendingResync = false
+                        syncFromHardware()
+                    }
+                }
+            }
         }
+        syncJob = job
+        job.start()
     }
 
     fun sendFullSyncPackets() {
@@ -189,7 +215,7 @@ internal class HidSyncController(
         }
     }
 
-    private fun handleIncomingMessage(msg: HidIncomingMessage) {
+    internal fun handleIncomingMessage(msg: HidIncomingMessage) {
         when (msg) {
             is HidIncomingMessage.DebugProbeReport -> {
                 cancelDebugProbeTimeout()
@@ -211,6 +237,21 @@ internal class HidSyncController(
                         fwDebugSupported = true,
                         fwLogs = if (combined.length > 12000) combined.takeLast(10000) else combined
                     )
+                }
+            }
+            is HidIncomingMessage.ExtendedStateReport -> {
+                val prevSlot = uiState.value.activePresetSlot
+                val validSlotChange = uiState.value.usbInfo.connected &&
+                    !uiState.value.backupBusy &&
+                    msg.activeSlot in 0 until DspDefaults.USER_SLOT_COUNT &&
+                    msg.activeSlot != prevSlot
+                uiState.update { state -> HidStateReducer.reduce(state, msg) }
+                if (validSlotChange) {
+                    if (syncJob?.isActive == true) {
+                        pendingResync = true
+                    } else if (!suppressOfflineDraftTracking) {
+                        syncFromHardware()
+                    }
                 }
             }
             else -> uiState.update { state -> HidStateReducer.reduce(state, msg) }

@@ -91,7 +91,7 @@ object BackupCodec {
             activeSlotIdx = activeSlotIdx.coerceIn(0, DspDefaults.USER_SLOT_COUNT - 1),
             global = BackupGlobalJson(
                 mixer = mixer.sanitized(),
-                dynamics = dynamics,
+                dynamics = dynamics.clamped(),
                 harmonics = harmonics.clamped(),
                 dspPro = dspPro.clamped()
             ),
@@ -148,7 +148,7 @@ object BackupCodec {
             activeSlotIdx = parsed.activeSlotIdx.coerceIn(0, DspDefaults.USER_SLOT_COUNT - 1),
             global = BackupGlobalJson(
                 mixer = parsed.global.mixer?.sanitized(),
-                dynamics = parsed.global.dynamics,
+                dynamics = parsed.global.dynamics?.clamped(),
                 harmonics = parsed.global.harmonics?.clamped(),
                 dspPro = parsed.global.dspPro?.clamped()
             ),
